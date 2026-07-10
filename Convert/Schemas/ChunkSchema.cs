@@ -34,7 +34,7 @@ public static class ChunkSchema
     static ChunkSchema()
     {
         BlockPaletteEntry
-            .Defer("Name", "block ID needs target-existence check (§6.3)")
+            .Substitute("Name", Substitutions.BlockAndItemIds, "block ID needs target-existence check (§6.3)")
             .Defer("Properties", "blockstate property VALUES occasionally need remapping too, e.g. " +
                                   "Create's rope True->true casing, fluid_tank light_level removal (§6.3.2)");
 
@@ -70,8 +70,9 @@ public static class ChunkSchema
             .Defer("note_block_sound", "sound event ID needs target-existence check");
 
         BlockEntity
-            .Defer("id", "block entity ID needs target-existence check (§6.3) -- a surviving block " +
-                         "does not imply a surviving block entity (§6.3.2, Create's encased_fluid_pipe)")
+            .Substitute("id", Substitutions.BlockAndItemIds,
+                        "block entity ID needs target-existence check (§6.3) -- a surviving block " +
+                        "does not imply a surviving block entity (§6.3.2, Create's encased_fluid_pipe)")
             .PassThrough("x", "y", "z", "keepPacked")
             .RecurseList("Items", ItemSchemas.ItemStack)
             .Recurse("Item", ItemSchemas.ItemStack) // singular -- e.g. Create depot/mechanical arm holding one stack

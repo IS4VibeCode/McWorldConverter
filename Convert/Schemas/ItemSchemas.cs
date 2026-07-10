@@ -74,7 +74,7 @@ public static class ItemSchemas
 
         ItemStack
             .PassThrough("Count", "Slot")
-            .Defer("id", "item ID needs target-existence check (§6.3, §4a)")
+            .Substitute("id", Substitutions.BlockAndItemIds, "item ID needs target-existence check (§6.3, §4a)")
             .Recurse("tag", ItemTag)
             // Some mods (Inmis backpacks?) wrap the stack one level deeper: Items[] -> { Stack: {id, Count, tag} }
             // rather than Items[] holding the stack fields directly. Registering it on ItemStack itself is
@@ -136,7 +136,7 @@ public static class ItemSchemas
                 "broken", "UniqueId");
 
         BlockEntityTag
-            .Defer("id", "block entity ID needs target-existence check (§6.3)")
+            .Substitute("id", Substitutions.BlockAndItemIds, "block entity ID needs target-existence check (§6.3)")
             .RecurseList("Items", ItemStack)
             .Recurse("item", ItemStack)
             .Defer("note_block_sound", "sound event ID needs target-existence check")

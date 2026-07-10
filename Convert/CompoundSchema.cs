@@ -5,6 +5,11 @@ namespace McWorldConverter.Convert;
 
 public delegate void KeyHandler(NbtTag value, string path, ConversionContext ctx);
 
+/// <summary>Like <see cref="KeyHandler"/> but also given the enclosing compound and the key itself,
+/// so the handler can rewrite the value in place -- needed for CLAUDE.md §4a's "substitute" rule,
+/// which actually mutates the tree rather than just reporting on it.</summary>
+public delegate void MutatingKeyHandler(CompoundTag parent, string key, string path, ConversionContext ctx);
+
 /// <summary>
 /// A dispatch table for one "kind" of compound (a chunk root, an item stack, an item's tag, ...).
 /// Every key present in a real compound must resolve to a registered handler or it is reported as
@@ -14,6 +19,7 @@ public delegate void KeyHandler(NbtTag value, string path, ConversionContext ctx
 public sealed class CompoundSchema
 {
     private readonly Dictionary<string, KeyHandler> _handlers = new();
+    private readonly Dictionary<string, MutatingKeyHandler> _mutators = new();
     public string Name { get; }
 
     public CompoundSchema(string name) => Name = name;
@@ -37,6 +43,32 @@ public sealed class CompoundSchema
     public CompoundSchema Handle(string key, KeyHandler handler)
     {
         _handlers[key] = handler;
+        return this;
+    }
+
+    /// <summary>
+    /// A key holding a namespaced string ID that may need CLAUDE.md §4a's "substitute" rule: if the
+    /// value is a known entry in <paramref name="mapping"/>, rewrite it in place and report the
+    /// substitution (<see cref="ConversionContext.ReportSubstituted"/>); otherwise fall back to the
+    /// same "recognized shape, existence check still pending the target oracle" treatment as
+    /// <see cref="Defer"/>. This is the only schema primitive that actually mutates the tree --
+    /// everything else here is detection/reporting only.
+    /// </summary>
+    public CompoundSchema Substitute(string key, IReadOnlyDictionary<string, string> mapping, string deferReason)
+    {
+        _mutators[key] = (parent, k, p, c) =>
+        {
+            NbtTag value = parent[k];
+            if (value is StringTag st && mapping.TryGetValue(st.Value, out string? replacement))
+            {
+                parent[k] = new StringTag(k, replacement);
+                c.ReportSubstituted(p, st.Value, replacement);
+            }
+            else
+            {
+                c.Defer(p, value, deferReason);
+            }
+        };
         return this;
     }
 
@@ -144,13 +176,18 @@ public sealed class CompoundSchema
 
     public void Apply(CompoundTag compound, string path, ConversionContext ctx)
     {
-        foreach (var (key, value) in compound)
+        // Snapshot the keys: a mutator below replaces compound[key]'s VALUE (safe to do mid-iteration
+        // on a Dictionary, since that doesn't change entry count/structure), but iterating a live key
+        // list while a MutatingKeyHandler runs arbitrary code is fragile to reason about, so don't.
+        foreach (string key in compound.Keys.ToArray())
         {
             string childPath = $"{path}/{key}";
-            if (_handlers.TryGetValue(key, out KeyHandler? handler))
-                handler(value, childPath, ctx);
+            if (_mutators.TryGetValue(key, out MutatingKeyHandler? mutator))
+                mutator(compound, key, childPath, ctx);
+            else if (_handlers.TryGetValue(key, out KeyHandler? handler))
+                handler(compound[key], childPath, ctx);
             else
-                ctx.ReportUnknown(childPath, value);
+                ctx.ReportUnknown(childPath, compound[key]);
         }
     }
 }

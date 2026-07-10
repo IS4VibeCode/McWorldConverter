@@ -15,6 +15,17 @@ public enum ReportKind
     Unknown,
 }
 
+/// <summary>An ID that does not exist on target was rewritten to an explicit, human-declared
+/// replacement (CLAUDE.md §4a's "substitute" rule) and the NBT tree was actually mutated in place --
+/// not just detected and deferred.</summary>
+public sealed class SubstitutionEntry
+{
+    public required string NormalizedPath { get; init; }
+    public required string From { get; init; }
+    public required string To { get; init; }
+    public long Count { get; set; }
+}
+
 public sealed class ReportEntry
 {
     public required string NormalizedPath { get; init; }
@@ -34,6 +45,7 @@ public sealed class ReportEntry
 public sealed class ConversionContext
 {
     private readonly Dictionary<(string Path, ReportKind Kind, NbtTagType Type), ReportEntry> _reports = new();
+    private readonly Dictionary<(string Path, string From, string To), SubstitutionEntry> _substitutions = new();
 
     public long HandledCount { get; private set; }
 
@@ -42,6 +54,20 @@ public sealed class ConversionContext
     public void Defer(string path, NbtTag tag, string reason) => Report(path, tag, ReportKind.Deferred, reason);
 
     public void ReportUnknown(string path, NbtTag tag) => Report(path, tag, ReportKind.Unknown, null);
+
+    /// <summary>An ID was actually rewritten in place per CLAUDE.md §4a's "substitute" rule.</summary>
+    public void ReportSubstituted(string path, string from, string to)
+    {
+        MarkHandled();
+        string normalized = NormalizePath(path);
+        var key = (normalized, from, to);
+        if (!_substitutions.TryGetValue(key, out SubstitutionEntry? entry))
+        {
+            entry = new SubstitutionEntry { NormalizedPath = normalized, From = from, To = to };
+            _substitutions[key] = entry;
+        }
+        entry.Count++;
+    }
 
     private void Report(string path, NbtTag tag, ReportKind kind, string? reason)
     {
@@ -64,6 +90,7 @@ public sealed class ConversionContext
 
     public IEnumerable<ReportEntry> Deferred => _reports.Values.Where(e => e.Kind == ReportKind.Deferred).OrderByDescending(e => e.Count);
     public IEnumerable<ReportEntry> Unknown => _reports.Values.Where(e => e.Kind == ReportKind.Unknown).OrderByDescending(e => e.Count);
+    public IEnumerable<SubstitutionEntry> Substituted => _substitutions.Values.OrderByDescending(e => e.Count);
 
     private static string NormalizePath(string path) =>
         System.Text.RegularExpressions.Regex.Replace(path, @"\[\d+\]", "[]");

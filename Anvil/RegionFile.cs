@@ -150,4 +150,76 @@ public sealed class RegionFile : IDisposable
     }
 
     public void Dispose() => _stream.Dispose();
+
+    /// <summary>
+    /// Writes a brand-new region file at <paramref name="path"/> containing exactly the given chunks,
+    /// freshly sector-packed from scratch. There is no in-place incremental update here -- consistent
+    /// with this project's "never convert in place" convention (CLAUDE.md §9), every write is a full
+    /// region file built from whatever chunk set the caller supplies.
+    /// </summary>
+    /// <remarks>
+    /// Always writes zlib (compression type 2), matching every chunk observed in the real sample
+    /// world (CLAUDE.md §2: "all chunks compression type 2 (zlib). No .mcc external chunks."). A
+    /// chunk that compresses to more than 255 sectors (~1MB) would need external .mcc storage, which
+    /// this writer does not support -- same fail-closed stance as the reader's external-chunk path.
+    /// </remarks>
+    public static void WriteRegion(string path, IEnumerable<(int LocalX, int LocalZ, CompoundTag Chunk, uint Timestamp)> chunks)
+    {
+        var locations = new uint[ChunksPerSide * ChunksPerSide];
+        var timestamps = new uint[ChunksPerSide * ChunksPerSide];
+
+        using (var fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        {
+            fs.SetLength(SectorSize * 2); // reserve header space, filled in properly below
+            fs.Position = SectorSize * 2;
+
+            var nextSector = 2;
+            Span<byte> lengthAndType = stackalloc byte[5];
+            foreach (var (localX, localZ, chunk, timestamp) in chunks)
+            {
+                byte[] compressed;
+                using (var compMs = new MemoryStream())
+                {
+                    using (var zlib = new ZLibStream(compMs, CompressionLevel.Optimal, leaveOpen: true))
+                    using (var writer = new NbtWriter(zlib, leaveOpen: true))
+                        writer.WriteTag(chunk);
+                    compressed = compMs.ToArray();
+                }
+
+                int totalBytes = 5 + compressed.Length; // length(4) + compression type(1) + payload
+                int sectorCount = (totalBytes + SectorSize - 1) / SectorSize;
+                if (sectorCount > 255)
+                    throw new NotSupportedException(
+                        $"Chunk ({localX},{localZ}) destined for '{path}' compresses to {sectorCount} sectors " +
+                        "(>255), which would require external .mcc storage -- unsupported by this writer.");
+
+                WriteUInt32BigEndian(lengthAndType, (uint)(compressed.Length + 1));
+                lengthAndType[4] = (byte)ChunkCompression.Zlib;
+                fs.Write(lengthAndType);
+                fs.Write(compressed);
+
+                int padding = sectorCount * SectorSize - totalBytes;
+                if (padding > 0) fs.Write(new byte[padding]);
+
+                int index = IndexOf(localX, localZ);
+                locations[index] = ((uint)nextSector << 8) | (uint)sectorCount;
+                timestamps[index] = timestamp;
+                nextSector += sectorCount;
+            }
+
+            Span<byte> header = new byte[SectorSize * 2];
+            for (var i = 0; i < locations.Length; i++) WriteUInt32BigEndian(header[(i * 4)..], locations[i]);
+            for (var i = 0; i < timestamps.Length; i++) WriteUInt32BigEndian(header[(SectorSize + i * 4)..], timestamps[i]);
+            fs.Position = 0;
+            fs.Write(header);
+        }
+    }
+
+    private static void WriteUInt32BigEndian(Span<byte> b, uint value)
+    {
+        b[0] = (byte)(value >> 24);
+        b[1] = (byte)(value >> 16);
+        b[2] = (byte)(value >> 8);
+        b[3] = (byte)value;
+    }
 }

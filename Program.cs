@@ -144,18 +144,29 @@ int RunWrite(string source, string output)
         return 2;
     }
 
+    List<SubstitutionEntry> substituted = result.Validation.Substituted.ToList();
+
     Console.WriteLine($"== wrote '{output}' in {stopwatch.Elapsed:mm\\:ss} ==");
     Console.WriteLine($"Validated {result.Validation.HandledCount} handled + {result.Validation.Deferred.Count()} deferred shapes, 0 unknown, across all region files in every discovered dimension.");
     Console.WriteLine();
     Console.WriteLine("What this pass did:");
-    Console.WriteLine("  - Copied every file byte-for-byte.");
+    Console.WriteLine("  - Byte-copied everything, then overwrote level.dat, every playerdata/*.dat, and every");
+    Console.WriteLine("    region file in every discovered dimension with the walked (and possibly substituted) tree.");
     Console.WriteLine("  - Rewrote level.dat's ServerBrands to [\"neoforge\"].");
+    if (substituted.Count > 0)
+    {
+        Console.WriteLine($"  - Applied {substituted.Count} distinct §4a substitution(s):");
+        foreach (SubstitutionEntry s in substituted)
+            Console.WriteLine($"      {s.Count,8}  {s.NormalizedPath}: \"{s.From}\" -> \"{s.To}\"");
+    }
     Console.WriteLine();
     Console.WriteLine("What this pass deliberately did NOT do (see CLAUDE.md §6.5's WorldConverter remarks):");
-    Console.WriteLine("  - No block/item/enchantment/potion/trim ID remapping -- needs the target existence oracle (§6.3), not built yet.");
+    Console.WriteLine("  - No general block/item/enchantment/potion/trim ID remapping -- needs the target existence");
+    Console.WriteLine("    oracle (§6.3), not built yet. Only the explicit substitutions listed above (if any) were applied.");
     Console.WriteLine("  - No trinkets:trinkets / cardinal_components / pehkui:scale_data_types migration to NeoForge attachments.");
     Console.WriteLine("  - No DataPacks repack to pack_format 48.");
-    Console.WriteLine("  - entities/, poi/, and world/data/*.dat were copied through unvalidated -- no schema exists for them yet.");
+    Console.WriteLine("  - poi/ and world/data/*.dat were copied through unvalidated -- no schema exists for them yet");
+    Console.WriteLine("    (entities/ IS now walked and validated alongside region/, see Schemas.EntitySchema).");
     Console.WriteLine();
     Console.WriteLine("This is the experiment CLAUDE.md §5 has been flagging as needed: loading this on a real");
     Console.WriteLine("NeoForge 1.21.1 server with --forceUpgrade tells us what DFU actually does with the content");
