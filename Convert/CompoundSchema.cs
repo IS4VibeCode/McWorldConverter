@@ -47,6 +47,17 @@ public sealed class CompoundSchema
     }
 
     /// <summary>
+    /// A key whose value needs an arbitrary in-place rewrite (reshaping a subtree, not just renaming
+    /// an id string -- see <see cref="Substitute"/> for that narrower case). The handler is given the
+    /// parent compound and key so it can replace <c>parent[key]</c> with a differently-shaped tag.
+    /// </summary>
+    public CompoundSchema Transform(string key, MutatingKeyHandler handler)
+    {
+        _mutators[key] = handler;
+        return this;
+    }
+
+    /// <summary>
     /// A key holding a namespaced string ID that may need CLAUDE.md §4a's "substitute" rule: if the
     /// value is a known entry in <paramref name="mapping"/>, rewrite it in place and report the
     /// substitution (<see cref="ConversionContext.ReportSubstituted"/>); otherwise fall back to the

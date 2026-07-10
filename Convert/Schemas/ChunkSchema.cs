@@ -114,11 +114,15 @@ public static class ChunkSchema
             .Recurse("SkullUp", SkullPositionEntry)
             .Defer("material_data", "Create kinetic-part appearance data (cogwheel/shaft keys) -- may reference block IDs, not yet reviewed")
             .Defer("generation_settings", "contains a 'material' field that may be a block/material ID, not yet fully reviewed")
-            .Defer("TankContent", "fluid content -- Variant likely holds a fluid ID needing a target-existence check")
-            .Defer("Tank", "fluid content (Amount/Variant/Capacity) -- same fluid-ID concern as TankContent")
-            .Defer("Tanks", "list of fluid tank contents -- same fluid-ID concern as TankContent")
-            .Defer("InputTanks", "list of fluid tank contents -- same fluid-ID concern as TankContent")
-            .Defer("OutputTanks", "list of fluid tank contents -- same fluid-ID concern as TankContent")
+            // Create's fluid-tank shape changed mod-wide between the source and target versions
+            // (confirmed on stable, unrenamed blocks -- see FluidTankSchemas' doc). "TankContent" as
+            // a bare top-level field (e.g. create:creative_fluid_tank) needs the same reshape as each
+            // element of a "Tanks" list (e.g. create:spout, create:item_drain).
+            .Transform("TankContent", FluidTankSchemas.ReshapeTankContent)
+            .Defer("Tank", "fluid content (Amount/Variant/Capacity) -- shape not yet confirmed against a real singular \"Tank\" reference; likely needs the same reshape as TankContent/Tanks once confirmed")
+            .RecurseList("Tanks", FluidTankSchemas.TankEntry)
+            .RecurseList("InputTanks", FluidTankSchemas.TankEntry)
+            .RecurseList("OutputTanks", FluidTankSchemas.TankEntry)
             .Defer("Targets", "Create Display Link target list -- block position/config, not yet reviewed for ID content")
             .Defer("Instructions", "Create train schedule instructions -- may reference station names or data-driven conditions, not yet reviewed")
             .Defer("Connections", "kinetic/rope connections -- not yet reviewed for ID content")
