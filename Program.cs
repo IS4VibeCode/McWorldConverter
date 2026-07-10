@@ -7,20 +7,27 @@ if (args.Length < 2)
 {
     Console.Error.WriteLine("Usage: McWorldConverter scan <path-to-world>");
     Console.Error.WriteLine("       McWorldConverter convert <path-to-world>");
+    Console.Error.WriteLine("       McWorldConverter run <source-world> <output-world>");
     return 1;
 }
 
 string mode = args[0];
-string worldPath = args[1];
 
 switch (mode)
 {
     case "scan":
-        return await RunScan(worldPath);
+        return await RunScan(args[1]);
     case "convert":
-        return RunConvert(worldPath);
+        return RunConvert(args[1]);
+    case "run":
+        if (args.Length < 3)
+        {
+            Console.Error.WriteLine("Usage: McWorldConverter run <source-world> <output-world>");
+            return 1;
+        }
+        return RunWrite(args[1], args[2]);
     default:
-        Console.Error.WriteLine($"Unknown mode '{mode}'. Expected 'scan' or 'convert'.");
+        Console.Error.WriteLine($"Unknown mode '{mode}'. Expected 'scan', 'convert', or 'run'.");
         return 1;
 }
 
@@ -112,4 +119,47 @@ int RunConvert(string world)
         Console.WriteLine($"  {e.Count,8}  {e.NormalizedPath} [{e.TagType}] = {e.Sample}");
 
     return unknown.Count == 0 ? 0 : 2;
+}
+
+int RunWrite(string source, string output)
+{
+    if (Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
+    {
+        Console.Error.WriteLine($"'{output}' already exists and is not empty. Refusing to overwrite -- " +
+                                 "remove it first or pick a different output path.");
+        return 1;
+    }
+
+    var stopwatch = Stopwatch.StartNew();
+    ConversionResult result = WorldConverter.Convert(source, output);
+    stopwatch.Stop();
+
+    List<ReportEntry> unknown = result.Validation.Unknown.ToList();
+    if (!result.Succeeded)
+    {
+        Console.WriteLine($"== validation FAILED after {stopwatch.Elapsed:mm\\:ss} -- nothing written ==");
+        Console.WriteLine($"{unknown.Count} unrecognized shape(s) found; fix the schemas (src/Convert/Schemas) before writing:");
+        foreach (ReportEntry e in unknown)
+            Console.WriteLine($"  {e.Count,8}  {e.NormalizedPath} [{e.TagType}] = {e.Sample}");
+        return 2;
+    }
+
+    Console.WriteLine($"== wrote '{output}' in {stopwatch.Elapsed:mm\\:ss} ==");
+    Console.WriteLine($"Validated {result.Validation.HandledCount} handled + {result.Validation.Deferred.Count()} deferred shapes, 0 unknown, across all region files in every discovered dimension.");
+    Console.WriteLine();
+    Console.WriteLine("What this pass did:");
+    Console.WriteLine("  - Copied every file byte-for-byte.");
+    Console.WriteLine("  - Rewrote level.dat's ServerBrands to [\"neoforge\"].");
+    Console.WriteLine();
+    Console.WriteLine("What this pass deliberately did NOT do (see CLAUDE.md §6.5's WorldConverter remarks):");
+    Console.WriteLine("  - No block/item/enchantment/potion/trim ID remapping -- needs the target existence oracle (§6.3), not built yet.");
+    Console.WriteLine("  - No trinkets:trinkets / cardinal_components / pehkui:scale_data_types migration to NeoForge attachments.");
+    Console.WriteLine("  - No DataPacks repack to pack_format 48.");
+    Console.WriteLine("  - entities/, poi/, and world/data/*.dat were copied through unvalidated -- no schema exists for them yet.");
+    Console.WriteLine();
+    Console.WriteLine("This is the experiment CLAUDE.md §5 has been flagging as needed: loading this on a real");
+    Console.WriteLine("NeoForge 1.21.1 server with --forceUpgrade tells us what DFU actually does with the content");
+    Console.WriteLine("above that we haven't touched yet. Errors from that load are exactly the data we want.");
+
+    return 0;
 }

@@ -24,6 +24,9 @@ public static class ItemSchemas
     /// instance since the two contexts may end up diverging (e.g. position fields only in chunks).</summary>
     public static readonly CompoundSchema BlockEntityTag = new("BlockEntityTag");
 
+    /// <summary>Goat horn (or similar instrument item) tuning reference.</summary>
+    public static readonly CompoundSchema TuningEntry = new("TuningEntry");
+
     static ItemSchemas()
     {
         EnchantmentEntry
@@ -40,6 +43,9 @@ public static class ItemSchemas
             .Defer("material", "trim material ID needs target-existence check (data-driven registry)")
             .Defer("pattern", "trim pattern ID needs target-existence check (data-driven registry)");
 
+        TuningEntry
+            .Defer("id", "instrument/tuning ID needs target-existence check (data-driven registry, like enchantments/potions)");
+
         SizedItemsWrapper
             .PassThrough("Size")
             .RecurseList("Items", ItemStack);
@@ -51,7 +57,14 @@ public static class ItemSchemas
             // Some mods (Inmis backpacks?) wrap the stack one level deeper: Items[] -> { Stack: {id, Count, tag} }
             // rather than Items[] holding the stack fields directly. Registering it on ItemStack itself is
             // harmless for plain stacks (the key just never appears there) and covers both shapes uniformly.
-            .Recurse("Stack", ItemStack);
+            .Recurse("Stack", ItemStack)
+            // Create's "TransportedItemStack" (belt/funnel/mechanical-arm item-in-transit tracking)
+            // wraps the real stack one level deeper under "Item" instead of holding id/Count/tag
+            // directly, alongside its own position-tracking fields. Same self-tolerant trick as
+            // "Stack" above -- registering both shapes on one schema object, since a given compound
+            // will only ever have one shape's keys present.
+            .Recurse("Item", ItemStack)
+            .PassThrough("InDirection", "Angle", "Offset", "PrevPos", "PrevOffset", "InSegment", "Pos", "Locked");
 
         ItemTag
             .RecurseList("Enchantments", EnchantmentEntry)
@@ -64,6 +77,9 @@ public static class ItemSchemas
             .RecurseList("Inventory", ItemStack) // backpack-style mods nest their own inventory here
             .RecurseList("ChargedProjectiles", ItemStack) // loaded crossbow ammo
             .Recurse("BlockEntityTag", BlockEntityTag)
+            .Recurse("tuning", TuningEntry) // goat horn / instrument item tuning reference
+            .Recurse("target", ItemStack) // nested item-stack reference (e.g. a filter's remembered target item)
+            .PassThrough("index") // paired with "target" above
             .Defer("sherds", "decorated pot shard IDs need target-existence check (data-driven since 1.20)")
             .Defer("block", "looks like a cached block reference or lang key (e.g. compass/waystone tracking); origin not yet confirmed")
             .Defer("instrument", "instrument ID; likely vanilla goat horn, verify if moddable")
@@ -82,14 +98,18 @@ public static class ItemSchemas
                 // Immersive Melodies (note-block/record mod) state -- config data, no IDs
                 "enabled_tracks", "melody", "playing", "start_time", "music_url",
                 // Create minecart contraption / misc small flags and book-like variants, no IDs
-                "linked", "Type", "Readonly", "Pages", "PreviouslyOpenedPage");
+                "linked", "Type", "Readonly", "Pages", "PreviouslyOpenedPage",
+                // Create Display Link / lectern-style block position reference; filtered search title
+                "SelectedConductor", "filtered_title",
+                // Create "filter" item's own matching flags
+                "RespectNBT", "Blacklist");
 
         BlockEntityTag
             .Defer("id", "block entity ID needs target-existence check (§6.3)")
             .RecurseList("Items", ItemStack)
             .Defer("note_block_sound", "sound event ID needs target-existence check")
             .Defer("sherds", "decorated pot shard IDs need target-existence check (data-driven since 1.20)")
-            .PassThrough("CustomName", "Patterns", "LootTableSeed", "Options")
+            .PassThrough("CustomName", "Patterns", "LootTableSeed", "Options", "Base") // Base: banner base color (Int)
             .Defer("LootTable", "loot table ID needs target-existence check (a modded table may not exist on target)");
     }
 }
