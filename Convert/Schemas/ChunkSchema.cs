@@ -23,6 +23,14 @@ public static class ChunkSchema
     /// item-stack-shaped filter, not the item stack directly.</summary>
     public static readonly CompoundSchema FilterEntry = new("FilterEntry");
 
+    /// <summary>A hanging sign's per-face text data (yaw/color/text/etc.), used for "up_sign"/
+    /// "down_sign". "wood_type" is deferred since it's a namespaced wood-species reference.</summary>
+    public static readonly CompoundSchema SignFace = new("SignFace");
+
+    /// <summary>Fields shared by "Skull"/"SkullUp": a position, a possible block-entity id, and
+    /// profile data. Found on double-skull-style mechanisms.</summary>
+    public static readonly CompoundSchema SkullPositionEntry = new("SkullPositionEntry");
+
     static ChunkSchema()
     {
         BlockPaletteEntry
@@ -45,11 +53,21 @@ public static class ChunkSchema
 
         OrderedInventory
             .PassThrough("PositiveOrder", "Size", "RecipeTime", "ProcessingTime", "AppliedRecipe")
+            .Defer("Compartments", "likely nested item/slot compartment data (a third 'Inventory' shape variant), not yet reviewed")
             .RecurseList("Items", ItemSchemas.ItemStack);
 
         FilterEntry
             .PassThrough("FilterAmount", "Side", "UpTo")
             .Recurse("Filter", ItemSchemas.ItemStack);
+
+        SignFace
+            .PassThrough("yaw", "color", "left", "glowing_text", "text")
+            .Defer("wood_type", "wood species reference; data-driven since custom wood types can add new signs");
+
+        SkullPositionEntry
+            .PassThrough("x", "y", "z", "SkullOwner")
+            .Defer("id", "block/block-entity ID needs target-existence check (§6.3)")
+            .Defer("note_block_sound", "sound event ID needs target-existence check");
 
         BlockEntity
             .Defer("id", "block entity ID needs target-existence check (§6.3) -- a surviving block " +
@@ -68,13 +86,33 @@ public static class ChunkSchema
             .Recurse("copyTarget", ItemSchemas.ItemStack)
             .Recurse("Book", ItemSchemas.ItemStack)
             .Recurse("TargetItem", ItemSchemas.ItemStack)
+            .Recurse("item", ItemSchemas.ItemStack) // lowercase variant
+            .Recurse("Container", ItemSchemas.ItemStack)
+            .Recurse("Skillet", ItemSchemas.ItemStack)
+            .Recurse("RecordItem", ItemSchemas.ItemStack)
+            .Recurse("back_item", ItemSchemas.ItemStack)
+            .Recurse("front_item", ItemSchemas.ItemStack)
             .RecurseList("Filters", FilterEntry) // plural -- per-side filter config wrapping an item stack, not the stack itself
             .RecurseListOrCompound("Inventory", ItemSchemas.ItemStack, OrderedInventory)
             .Recurse("OutputBuffer", ItemSchemas.SizedItemsWrapper)
             .Recurse("InputItems", ItemSchemas.SizedItemsWrapper)
             .Recurse("OutputItems", ItemSchemas.SizedItemsWrapper)
+            .Recurse("InputInventory", ItemSchemas.SizedItemsWrapper)
+            .Recurse("OutputInventory", ItemSchemas.SizedItemsWrapper)
             .RecurseList("Enchantments", ItemSchemas.EnchantmentEntry) // e.g. an enchanter machine's configured enchantment
+            // block-reference fields (same {Name, Properties} shape as a block palette entry) --
+            // copycat/kinetic/skull mechanisms remembering which block they're disguised as/on
+            .Recurse("Mimic", BlockPaletteEntry)
+            .Recurse("Carpet", BlockPaletteEntry)
+            .Recurse("SkullState", BlockPaletteEntry)
+            .Recurse("SkullUpState", BlockPaletteEntry)
+            .Recurse("Bracket", BlockPaletteEntry)
+            .Recurse("up_sign", SignFace)
+            .Recurse("down_sign", SignFace)
+            .Recurse("Skull", SkullPositionEntry)
+            .Recurse("SkullUp", SkullPositionEntry)
             .Defer("material_data", "Create kinetic-part appearance data (cogwheel/shaft keys) -- may reference block IDs, not yet reviewed")
+            .Defer("generation_settings", "contains a 'material' field that may be a block/material ID, not yet fully reviewed")
             .Defer("TankContent", "fluid content -- Variant likely holds a fluid ID needing a target-existence check")
             .Defer("Tank", "fluid content (Amount/Variant/Capacity) -- same fluid-ID concern as TankContent")
             .Defer("Tanks", "list of fluid tank contents -- same fluid-ID concern as TankContent")
@@ -83,6 +121,8 @@ public static class ChunkSchema
             .Defer("Targets", "Create Display Link target list -- block position/config, not yet reviewed for ID content")
             .Defer("Instructions", "Create train schedule instructions -- may reference station names or data-driven conditions, not yet reviewed")
             .Defer("Connections", "kinetic/rope connections -- not yet reviewed for ID content")
+            .Defer("ConnectedInput", "wraps a Controller position + Data payload -- not yet reviewed for ID content")
+            .Defer("GroupedItems", "wraps a 'Grid' -- likely nested item data, not yet reviewed")
             .Defer("BogeyData", "train bogey cosmetic style -- BogeyStyle may be a data-driven registry ID")
             .Defer("Printer", "Create schematic printer state -- DeferredBlocks may carry block IDs, not yet reviewed")
             .Defer("BoundDimension", "dimension ID needs target-existence check")
@@ -91,6 +131,11 @@ public static class ChunkSchema
             .Defer("SpawnPotentials", "mob spawner's weighted entity list -- same nested-entity-ID concern as SpawnData")
             .Defer("RecipesUsed", "furnace/smoker recipe tally -- dynamic map keyed by recipe ID; cosmetic (unlocked-recipe) risk only")
             .Defer("Bees", "beehive occupants carry nested entity data (EntityData) -- same concern as SpawnData")
+            .Defer("sherds", "decorated pot shard IDs need target-existence check (data-driven since 1.20)")
+            .Defer("note_block_sound", "sound event ID needs target-existence check")
+            .Defer("TrackCasing", "block ID needs target-existence check (Railways track casing material)")
+            .Defer("EngineType", "block/type ID needs target-existence check (Railways engine type)")
+            .Defer("rest", "block/state reference needs target-existence check (aurorasdeco seat rest)")
             .PassThrough(
                 // sculk sensor / shrieker
                 "listener", "last_vibration_frequency", "warning_level",
@@ -129,7 +174,20 @@ public static class ChunkSchema
                 "Goggles", "Infinite", "DisabledSpoutput", "FluidOverflow", "Lid",
                 // block-position references (Y/Z/X compounds) -- no content IDs, just coordinates
                 "Controller", "FlowerPos", "Breaking", "TargetTrack", "BoundLocation",
-                "TargetOffset", "LastPos", "AffectedAreaTo", "AffectedAreaFrom");
+                "TargetOffset", "LastPos", "AffectedAreaTo", "AffectedAreaFrom",
+                // vanilla furnace multi-slot cooking (post-1.20), copper oxidation, misc numeric/
+                // boolean/string-enum mechanism state discovered validating the full real world
+                "CookingTimes", "CookingTotalTimes", "NeedsSpeedUpdate", "waxed", "locked",
+                "rotation", "CountDown", "Cover", "Phase", "SkullOwner", "InitialOffset", "Color",
+                "Value", "NeedsUpdate", "Ticks", "Finished", "ExitPortal", "Age", "ExactTeleport",
+                "Temperature", "FermentTimeTotal", "FermentTime", "Dye", "last_interacted_slot",
+                "TracksCreated", "RecipeIndex", "fuelLevel", "burnTimeRemaining", "Smoothing",
+                "LastGenerated", "QueueAssembly", "isSoul", "Overlay", "Power", "Activate",
+                "LastReportedCurrentFloor", "ShortName", "LongName", "ColumnTarget", "ColumnActive",
+                "NeedWater", "EnginePower", "Direction", "EnginePos", "TotalUseTicks", "StartAngle",
+                "TargetAngle", "Signal", "UniqueId", "MeltingTime", "CachedWasUpsideDown", "Bezier",
+                "Pointer", "VanillaTag", "Air", "CapacityEnchantment", "Entity", "EffectTicks",
+                "PreferredSpoutput", "leech");
 
         StructureStart
             .PassThrough("ChunkX", "ChunkZ", "references", "Processed")
