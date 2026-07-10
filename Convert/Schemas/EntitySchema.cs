@@ -1,3 +1,5 @@
+using NoNBT.Tags;
+
 namespace McWorldConverter.Convert.Schemas;
 
 /// <summary>
@@ -32,6 +34,21 @@ public static class EntitySchema
     /// <summary>One trade: buy/buyB/sell item stacks plus vanilla MerchantOffer bookkeeping fields.</summary>
     public static readonly CompoundSchema TradeOffer = new("TradeOffer");
 
+    /// <summary>
+    /// Same shape as <see cref="ItemSchemas.ItemStack"/>, but for item stacks embedded directly in
+    /// entity NBT (Items/ArmorItems/HandItems/Inventory/Item on <see cref="Entity"/>, and villager
+    /// trade offers). Confirmed via a real server test: DFU does not reliably convert <c>Count</c>
+    /// (Byte, 1.20.1 shape) to <c>count</c> (Int, 1.21.1 shape) for these entity-embedded paths --
+    /// Sniffer+ chest contents and AstikorCarts cargo both came back with every stack's count reset
+    /// to 1 on a live server, while the SAME rename evidently works fine for item stacks elsewhere
+    /// (region/block-entity containers, playerdata inventories), which the user has not reported this
+    /// problem for. So Phase 1 proactively performs just this one rename itself here, rather than
+    /// leaving it to DFU as usual. Confirmed real target shape directly (world_neoforge_sample, a
+    /// real astikorcartsredux:supply_cart's Items list): <c>{ count: Int, Slot: Byte, id: String }</c>
+    /// -- lowercase "count", nothing else renamed.
+    /// </summary>
+    public static readonly CompoundSchema EntityItemStack = new("EntityItemStack");
+
     static EntitySchema()
     {
         Root
@@ -44,10 +61,19 @@ public static class EntitySchema
             .PassThrough("level");
 
         TradeOffer
-            .Recurse("buy", ItemSchemas.ItemStack)
-            .Recurse("buyB", ItemSchemas.ItemStack)
-            .Recurse("sell", ItemSchemas.ItemStack)
+            .Recurse("buy", EntityItemStack)
+            .Recurse("buyB", EntityItemStack)
+            .Recurse("sell", EntityItemStack)
             .PassThrough("uses", "maxUses", "xp", "priceMultiplier", "rewardExp", "demand", "specialPrice", "ignoreDiscounts");
+
+        EntityItemStack
+            .Transform("Count", RenameCountToLowercaseInt)
+            .PassThrough("Slot")
+            .Substitute("id", Substitutions.BlockAndItemIds, "item ID needs target-existence check (§6.3, §4a)")
+            .Recurse("tag", ItemSchemas.ItemTag)
+            .Recurse("Stack", EntityItemStack)
+            .Recurse("Item", EntityItemStack)
+            .PassThrough("InDirection", "Angle", "Offset", "PrevPos", "PrevOffset", "InSegment", "Pos", "Locked");
 
         MerchantOfferList
             .RecurseList("Recipes", TradeOffer);
@@ -127,11 +153,11 @@ public static class EntitySchema
             .Recurse("VillagerData", VillagerData)
             .Recurse("Offers", Offers)
             .RecurseList("Attributes", PlayerDataSchema.AttributeEntry)
-            .RecurseList("ArmorItems", ItemSchemas.ItemStack)
-            .RecurseList("HandItems", ItemSchemas.ItemStack)
-            .RecurseList("Items", ItemSchemas.ItemStack) // sniffer chest inventory, cart cargo, chest minecart/boat, etc.
-            .RecurseList("Inventory", ItemSchemas.ItemStack) // horse/llama/villager chest inventory
-            .Recurse("Item", ItemSchemas.ItemStack) // single-stack entities: dropped minecraft:item, item frames
+            .RecurseList("ArmorItems", EntityItemStack)
+            .RecurseList("HandItems", EntityItemStack)
+            .RecurseList("Items", EntityItemStack) // sniffer chest inventory, cart cargo, chest minecart/boat, etc.
+            .RecurseList("Inventory", EntityItemStack) // horse/llama/villager chest inventory
+            .Recurse("Item", EntityItemStack) // single-stack entities: dropped minecraft:item, item frames
             .RecurseList("ActiveEffects", ItemSchemas.MobEffectEntry) // same shape as CustomPotionEffects, just entity-level
             .RecurseList("Passengers", Entity) // a rider is a full nested entity (self-recursive, depth-bounded by real nesting)
             // AstikorCarts/NiftyCarts cart cosmetic wood choice -- data-driven since custom wood types exist
@@ -168,5 +194,15 @@ public static class EntitySchema
             .Defer("Profession", "EasyNPC profession label (distinct from VillagerData's \"profession\") -- deferred, EasyNPC handling postponed per user decision")
             .Defer("EntityAttribute", "EasyNPC boolean capability flags -- deferred, EasyNPC handling postponed per user decision")
             .PassThrough("EasyNPCVersion", "Owner", "CustomName"); // Owner: plain UUID ref, no content id; CustomName: cosmetic display text (may be a JSON text component, not a content ID)
+    }
+
+    /// <summary>See <see cref="EntityItemStack"/>'s doc comment for why this rename is needed here
+    /// but not on <see cref="ItemSchemas.ItemStack"/>.</summary>
+    private static void RenameCountToLowercaseInt(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not ByteTag old) { ctx.ReportUnknown(path, parent[key]); return; }
+        parent.Remove(key);
+        parent["count"] = new IntTag(null, old.Value);
+        ctx.ReportSubstituted(path, "Count (Byte, 1.20.1 shape)", "count (Int, 1.21.1 shape)");
     }
 }

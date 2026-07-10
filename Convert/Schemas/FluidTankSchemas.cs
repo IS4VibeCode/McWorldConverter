@@ -29,7 +29,15 @@ public static class FluidTankSchemas
     /// <c>Capacity</c> is dropped entirely in the new shape (likely derived from the block type in
     /// code now, rather than stored per-instance) -- confirmed absent on the one real reference
     /// sample, not yet proven for every Create fluid block on target.
+    ///
+    /// <c>Amount</c> also needs unit rescaling, not just a straight copy: user-confirmed real
+    /// numbers (800 mB and 410 mB source amounts came out as 64800 and 33210 with a naive copy --
+    /// both off by exactly a factor of 81. Create 0.5.1's internal fluid unit is 81x finer than the
+    /// target's plain-mB convention (consistent with observed old <c>Capacity</c> values like 81000
+    /// for what's really a 1000 mB / 1-bucket tank). Divide by 81 to get the correct mB amount.
     /// </summary>
+    private const int OldFluidUnitsPerMillibucket = 81;
+
     public static void ReshapeTankContent(CompoundTag parent, string key, string path, ConversionContext ctx)
     {
         if (parent[key] is not CompoundTag old) { ctx.ReportUnknown(path, parent[key]); return; }
@@ -45,13 +53,14 @@ public static class FluidTankSchemas
             return;
         }
 
+        int newAmount = checked((int)(amount.Value / OldFluidUnitsPerMillibucket));
         var newFluid = new CompoundTag(null)
         {
             ["id"] = new StringTag(null, fluidId),
-            ["amount"] = new IntTag(null, checked((int)amount.Value)),
+            ["amount"] = new IntTag(null, newAmount),
         };
         var newTankContent = new CompoundTag(key) { ["Fluid"] = newFluid };
         parent[key] = newTankContent;
-        ctx.ReportSubstituted(path, "Variant.fluid+Amount (Create 0.5.1 shape)", "Fluid.id+Fluid.amount (Create 6.x shape)");
+        ctx.ReportSubstituted(path, "Variant.fluid+Amount (Create 0.5.1 shape, x81 unit)", "Fluid.id+Fluid.amount (Create 6.x shape, mB)");
     }
 }
