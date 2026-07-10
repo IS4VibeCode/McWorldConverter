@@ -1,6 +1,6 @@
-using McWorldConverter.Anvil;
-using McWorldConverter.Nbt;
-using NoNBT.Tags;
+using System.Diagnostics;
+using System.Text.Json;
+using McWorldConverter.Inventory;
 
 if (args.Length != 1)
 {
@@ -9,76 +9,64 @@ if (args.Length != 1)
 }
 
 string worldPath = args[0];
+string reportPath = Path.Combine(Directory.GetCurrentDirectory(), "world-inventory.json");
 
-string levelDatPath = Path.Combine(worldPath, "level.dat");
-CompoundTag level = NbtIo.LoadFile(levelDatPath).Get<CompoundTag>("Data")
-    ?? throw new InvalidDataException($"'{levelDatPath}' has no top-level 'Data' compound.");
-
-Console.WriteLine("== level.dat ==");
-Console.WriteLine($"LevelName:    {level.Get<StringTag>("LevelName")?.Value}");
-Console.WriteLine($"DataVersion:  {level.Get<IntTag>("DataVersion")?.Value}");
-Console.WriteLine($"Version.Name: {level.Get<CompoundTag>("Version")?.Get<StringTag>("Name")?.Value}");
-string[] serverBrands = level.Get<ListTag>("ServerBrands")?.OfType<StringTag>().Select(t => t.Value).ToArray() ?? [];
-Console.WriteLine($"ServerBrands: [{string.Join(", ", serverBrands)}]");
-
-string regionDir = Path.Combine(worldPath, "region");
-if (!Directory.Exists(regionDir))
+InventoryReport report;
+if (File.Exists(reportPath))
 {
-    Console.WriteLine($"\nNo region/ directory at '{regionDir}'; skipping chunk scan.");
-    return 0;
+    Console.WriteLine($"Using cached report at '{reportPath}' (delete it to force a rescan).");
+    await using FileStream readStream = File.OpenRead(reportPath);
+    report = await JsonSerializer.DeserializeAsync<InventoryReport>(readStream)
+        ?? throw new InvalidDataException($"'{reportPath}' did not deserialize to a report.");
+}
+else
+{
+    var stopwatch = Stopwatch.StartNew();
+    report = WorldInventoryScanner.Scan(worldPath);
+    stopwatch.Stop();
+    Console.WriteLine($"Scanned '{worldPath}' in {stopwatch.Elapsed:mm\\:ss}.");
+
+    var writeOptions = new JsonSerializerOptions { WriteIndented = true };
+    await using FileStream writeStream = File.Create(reportPath);
+    await JsonSerializer.SerializeAsync(writeStream, report, writeOptions);
+    Console.WriteLine($"Report written to '{reportPath}'.");
 }
 
-Console.WriteLine("\n== region/ scan ==");
-string[] regionFiles = Directory.GetFiles(regionDir, "r.*.*.mca");
-Console.WriteLine($"Region files: {regionFiles.Length}");
+Console.WriteLine($"\n== report summary ==");
+Console.WriteLine($"Dimensions scanned:      {report.DimensionsScanned}");
+Console.WriteLine($"Region files scanned:    {report.RegionFilesScanned}");
+Console.WriteLine($"Chunks scanned:          {report.ChunksScanned}");
+Console.WriteLine($"Entities files scanned:  {report.EntitiesFilesScanned}");
+Console.WriteLine($"POI files scanned:       {report.PoiFilesScanned}");
+Console.WriteLine($"Standalone files scanned:{report.StandaloneFilesScanned}");
 
-var totalChunks = 0;
-CompoundTag? sampleChunk = null;
-string? sampleRegionFile = null;
-(int LocalX, int LocalZ) sampleCoords = default;
-
-foreach (string regionFile in regionFiles)
+void PrintTop(string label, Dictionary<string, long> counts, int take = 15)
 {
-    using var region = new RegionFile(regionFile);
-    foreach ((int localX, int localZ) in region.EnumeratePresentChunks())
-    {
-        totalChunks++;
-        if (sampleChunk == null)
-        {
-            sampleChunk = region.ReadChunk(localX, localZ);
-            sampleRegionFile = Path.GetFileName(regionFile);
-            sampleCoords = (localX, localZ);
-        }
-    }
+    Console.WriteLine($"\n== {label}: {counts.Count} distinct IDs ==");
+    foreach ((string id, long n) in counts.OrderByDescending(kv => kv.Value).Take(take))
+        Console.WriteLine($"  {n,10}  {id}");
+    if (counts.Count > take)
+        Console.WriteLine($"  ... and {counts.Count - take} more");
 }
 
-Console.WriteLine($"Total chunks present (header scan): {totalChunks}");
+PrintTop("Blocks", report.Blocks);
+PrintTop("Biomes", report.Biomes);
+PrintTop("Block entities", report.BlockEntities);
+PrintTop("Entities", report.Entities);
+PrintTop("POI types", report.PoiTypes);
+PrintTop("Structures", report.Structures, take: 50);
 
-if (sampleChunk == null)
+Console.WriteLine($"\n== Items: {report.Items.Count} distinct IDs ==");
+foreach ((string id, ItemStat stat) in report.Items.OrderByDescending(kv => kv.Value.TotalCount).Take(15))
+    Console.WriteLine($"  {stat.TotalCount,10} across {stat.Occurrences,6} stack(s)  {id}");
+if (report.Items.Count > 15)
+    Console.WriteLine($"  ... and {report.Items.Count - 15} more");
+
+if (report.Errors.Count > 0)
 {
-    Console.WriteLine("No chunks found to sample.");
-    return 0;
-}
-
-Console.WriteLine($"\n== sample chunk: {sampleRegionFile} local ({sampleCoords.LocalX},{sampleCoords.LocalZ}) ==");
-Console.WriteLine($"DataVersion: {sampleChunk.Get<IntTag>("DataVersion")?.Value}");
-Console.WriteLine($"xPos/zPos:   {sampleChunk.Get<IntTag>("xPos")?.Value}, {sampleChunk.Get<IntTag>("zPos")?.Value}");
-Console.WriteLine($"Status:      {sampleChunk.Get<StringTag>("Status")?.Value}");
-
-ListTag? sections = sampleChunk.Get<ListTag>("sections");
-Console.WriteLine($"Sections:    {sections?.Count ?? 0}");
-
-CompoundTag? sectionWithPalette = sections?.OfType<CompoundTag>()
-    .FirstOrDefault(s => s.Get<CompoundTag>("block_states")?.Get<ListTag>("palette") != null);
-
-if (sectionWithPalette != null)
-{
-    ListTag palette = sectionWithPalette.Get<CompoundTag>("block_states")!.Get<ListTag>("palette")!;
-    Console.WriteLine($"Section Y={sectionWithPalette.Get<ByteTag>("Y")?.Value} block palette ({palette.Count} entries):");
-    foreach (StringTag name in palette.OfType<CompoundTag>().Select(p => p.Get<StringTag>("Name")).OfType<StringTag>())
-    {
-        Console.WriteLine($"  {name.Value}");
-    }
+    Console.WriteLine($"\n== Errors: {report.Errors.Count} ==");
+    foreach (string error in report.Errors)
+        Console.WriteLine($"  {error}");
 }
 
 return 0;
