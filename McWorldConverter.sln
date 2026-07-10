@@ -1,0 +1,31 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.8.34601.278
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "McWorldConverter", "McWorldConverter.csproj", "{47BC31FB-CE3C-41BC-8D69-B2EDC2C12545}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NoNBT", "..\NoNBT\NoNBT\NoNBT.csproj", "{203CB036-9D01-48F0-863B-A6FB52E8DC8C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{47BC31FB-CE3C-41BC-8D69-B2EDC2C12545}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{47BC31FB-CE3C-41BC-8D69-B2EDC2C12545}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{47BC31FB-CE3C-41BC-8D69-B2EDC2C12545}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{47BC31FB-CE3C-41BC-8D69-B2EDC2C12545}.Release|Any CPU.Build.0 = Release|Any CPU
+		{203CB036-9D01-48F0-863B-A6FB52E8DC8C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{203CB036-9D01-48F0-863B-A6FB52E8DC8C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{203CB036-9D01-48F0-863B-A6FB52E8DC8C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{203CB036-9D01-48F0-863B-A6FB52E8DC8C}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {1B8E5771-D5F6-4062-AF3C-320C1A42B568}
+	EndGlobalSection
+EndGlobal

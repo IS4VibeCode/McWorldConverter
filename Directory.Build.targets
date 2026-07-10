@@ -1,0 +1,35 @@
+<Project>
+  <!-- BEGIN workaround for https://github.com/dotnet/sdk/issues/43339; remove after updated to VS 17.12 or a future 17.11 patch -->
+  <Target Name="WorkaroundDotnetSdk43339" BeforeTargets="ResolvePackageAssets" Condition=" '$(MSBuildRuntimeType)' == 'Full' and $([MSBuild]::VersionLessThan($(MSBuildVersion), 17.12.0))">
+    <PrimeSystemTextJson804 />
+  </Target>
+  <UsingTask
+    TaskName="PrimeSystemTextJson804"
+    TaskFactory="RoslynCodeTaskFactory"
+    AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll" >
+    <Task>
+      <Code Type="Fragment" Language="cs">
+<![CDATA[
+
+System.AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs args) {
+  var name = new System.Reflection.AssemblyName(args.Name);
+  var path = @"C:\Program Files\dotnet\sdk\9.0.303\Sdks\Microsoft.NET.Sdk\tools\net472\" + name.Name + ".dll";
+  if(!System.IO.File.Exists(path)) return null;
+  return System.Reflection.Assembly.LoadFrom(path);
+  /*if(!args.Name.StartsWith("System.Text.Json, Version=8.0.0.", System.StringComparison.OrdinalIgnoreCase))
+  {
+    return null;
+  }*/
+  /*var path = @"$(MicrosoftNETBuildTasksDirectoryRoot)\..\..\..\DotnetTools\dotnet-format\BuildHost-net472\System.Text.Json.dll";
+  if(System.IO.File.Exists(path)) return System.Reflection.Assembly.LoadFrom(path);
+  return System.Reflection.Assembly.LoadFrom(@"$(MicrosoftNETBuildTasksDirectoryRoot)\net472\System.Text.Json.dll");*/
+  
+  //return System.Reflection.Assembly.LoadFrom(@"C:\Program Files\dotnet\sdk\10.0.100\Sdks\Microsoft.NET.Sdk\tools\net472\System.Text.Json.dll");
+};
+
+]]>
+      </Code>
+    </Task>
+  </UsingTask>
+  <!-- END workaround for https://github.com/dotnet/sdk/issues/43339 -->
+</Project>
