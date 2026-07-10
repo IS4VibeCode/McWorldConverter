@@ -36,6 +36,11 @@ public static class LevelDatSchema
             .Recurse("WorldGenSettings", WorldGenSettings)
             .Defer("DataPacks", "must rewrite Enabled/Disabled and repack to pack_format 48 (§5)")
             .Defer("ScheduledEvents", "references datapack function IDs that may not exist on target (§2)")
-            .Defer("Player", "singleplayer-only; same shape as playerdata/*.dat (not present in this dedicated-server world)");
+            // Normally singleplayer-only and absent from a dedicated-server world, but confirmed
+            // present and populated in world_sample (likely from being opened in singleplayer at
+            // some point to add test data) -- same shape as playerdata/*.dat, so reuse that schema
+            // rather than deferring it, which was silently skipping this path's item substitutions
+            // entirely (found via a real disenchanter that survived unconverted here specifically).
+            .Recurse("Player", PlayerDataSchema.Root);
     }
 }

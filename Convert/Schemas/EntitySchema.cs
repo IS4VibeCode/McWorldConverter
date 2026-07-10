@@ -126,8 +126,8 @@ public static class EntitySchema
                 // saddled-mount flag; Create rope/pulley-style two-point tracking (To/From); hanging
                 // sign/cart axis; zombie/drowned conversion & pathing state (appear on Passengers too)
                 "Saddle", "To", "From", "Axis", "IsBaby", "CanBreakDoors", "InWaterTime", "DrownedConversionTime",
-                // dropped minecraft:item entity's pickup cooldown -- no content ID
-                "PickupDelay",
+                // dropped minecraft:item entity's pickup cooldown and thrower UUID -- no content ID
+                "PickupDelay", "Thrower",
                 // NeoForge's generic per-entity attachment container (target-side artifact --
                 // confirmed empty on the world_neoforge_sample reference cart; won't appear on
                 // source-side Quilt entities, kept for when the output is inspected/re-walked)
