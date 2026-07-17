@@ -81,6 +81,13 @@ switch (mode)
         return RunDumpChunkSections(args[1], int.Parse(args[2]), int.Parse(args[3]),
             args.Length > 4 ? int.Parse(args[4]) : int.MinValue,
             args.Length > 5 ? int.Parse(args[5]) : int.MaxValue);
+    case "compare-tracks":
+        if (args.Length < 3)
+        {
+            Console.Error.WriteLine("Usage: McWorldConverter compare-tracks <source-world> <target-world>");
+            return 1;
+        }
+        return RunCompareTracks(args[1], args[2]);
     default:
         Console.Error.WriteLine($"Unknown mode '{mode}'. Expected 'scan', 'convert', 'run', 'find-entity', or 'find-item'.");
         return 1;
@@ -537,6 +544,204 @@ int RunDumpChunkSections(string world, int chunkX, int chunkZ, int minSectionY, 
             }
         }
         Console.WriteLine();
+    }
+
+    return 0;
+}
+
+/// <summary>
+/// Scans every "create:track" block entity in two worlds (matched by dimension + exact x/y/z, since
+/// placed blocks don't move between a source world and its converted/loaded counterpart) and checks
+/// whether each track's real per-connection geometry survived. The real shape, confirmed by direct
+/// inspection (an earlier version of this tool wrongly treated "X"/"Y"/"Z"/"Pos" as top-level fields on
+/// the block entity itself -- they are NOT; see CLAUDE.md §6.5.37/§6.5.38 for the correction): each
+/// block entity has a <c>Connections</c> list (one entry per neighboring track edge, so up to 2 for an
+/// ordinary track), and each connection has a <c>Positions</c> list of exactly 2 entries, each either
+/// <c>{X,Y,Z}</c> (source, three scalar Ints) or <c>{Pos: IntArray[3]}</c> (target). Everything else in
+/// a connection (<c>Starts</c>/<c>Normals</c>/<c>Axes</c>/<c>Material</c>/<c>Girder</c>/<c>ShiftDown</c>/
+/// <c>Primary</c>) is stable across the version boundary, confirmed identical in every case checked so
+/// far -- so those fields are used as a connection's own "identity" to match source connections to their
+/// target counterpart, independently of list order, before comparing just the <c>Positions</c> data.
+/// <list type="bullet">
+/// <item>OK -- a target connection with matching identity exists, and its Positions match the source's
+/// X/Y/Z exactly.</item>
+/// <item>POSITION FAULT -- matched by identity, but the position values differ (most commonly zeroed to
+/// [0,0,0] while the source value wasn't all-zero) -- the real per-connection data-loss bug.</item>
+/// <item>CONNECTION MISSING -- no target connection has a matching identity at all -- the whole edge
+/// was dropped from the list, not just its position data.</item>
+/// <item>EXTRA CONNECTION -- a target connection identity has no source counterpart -- seen after a
+/// manual re-place added a freshly-correct connection without removing the old broken one, leaving two
+/// connections with the same geometry, one correct and one still zeroed.</item>
+/// </list>
+/// </summary>
+int RunCompareTracks(string sourceWorld, string targetWorld)
+{
+    string FormatDouble(NbtTag? t) => t is DoubleTag d ? d.Value.ToString("R") : "?";
+
+    string VectorTripleKey(ListTag? list)
+    {
+        if (list is null) return "none";
+        var parts = new List<string>();
+        foreach (NbtTag el in list)
+        {
+            if (el is not CompoundTag c || c.Get<ListTag>("V") is not { } v) { parts.Add("?"); continue; }
+            var coords = new List<string>();
+            foreach (NbtTag comp in v) coords.Add(FormatDouble(comp));
+            parts.Add(string.Join(",", coords));
+        }
+        return string.Join("|", parts);
+    }
+
+    string ConnectionIdentity(CompoundTag conn)
+    {
+        string material = conn.Get<StringTag>("Material")?.Value ?? "?";
+        string girder = conn.Get<ByteTag>("Girder")?.Value.ToString() ?? "?";
+        string shiftDown = conn.Get<ByteTag>("ShiftDown")?.Value.ToString() ?? "?";
+        string primary = conn.Get<ByteTag>("Primary")?.Value.ToString() ?? "?";
+        string starts = VectorTripleKey(conn.Get<ListTag>("Starts"));
+        string normals = VectorTripleKey(conn.Get<ListTag>("Normals"));
+        string axes = VectorTripleKey(conn.Get<ListTag>("Axes"));
+        return $"{material}/{girder}/{shiftDown}/{primary}/{starts}/{normals}/{axes}";
+    }
+
+    ((int X, int Y, int Z)[] Positions, bool Migrated)? ConnectionPositions(CompoundTag conn)
+    {
+        if (conn.Get<ListTag>("Positions") is not { } positions) return null;
+        var result = new List<(int, int, int)>();
+        bool anyMigrated = false;
+        foreach (NbtTag posTag in positions)
+        {
+            if (posTag is not CompoundTag posC) return null;
+            if (posC.Get<IntArrayTag>("Pos") is { Value.Length: 3 } arr)
+            {
+                result.Add((arr.Value[0], arr.Value[1], arr.Value[2]));
+                anyMigrated = true;
+            }
+            else if (posC.Get<IntTag>("X") is { } x && posC.Get<IntTag>("Y") is { } y && posC.Get<IntTag>("Z") is { } z)
+                result.Add((x.Value, y.Value, z.Value));
+            else
+                return null;
+        }
+        return (result.ToArray(), anyMigrated);
+    }
+
+    var sourceTracks = new Dictionary<(string Dim, int X, int Y, int Z), List<(string Identity, (int, int, int)[] Positions, bool Migrated)>>();
+    var targetTracks = new Dictionary<(string Dim, int X, int Y, int Z), List<(string Identity, (int, int, int)[] Positions, bool Migrated)>>();
+
+    void Scan(string world, Dictionary<(string, int, int, int), List<(string, (int, int, int)[], bool)>> into)
+    {
+        string worldFull = Path.GetFullPath(world.TrimEnd('/', '\\'));
+        foreach (string dimensionRoot in ConversionRunner.DiscoverDimensionRoots(world))
+        {
+            string dimLabel = Path.GetFullPath(dimensionRoot.TrimEnd('/', '\\')) == worldFull
+                ? "overworld" : Path.GetRelativePath(world, dimensionRoot);
+
+            string regionDir = Path.Combine(dimensionRoot, "region");
+            if (!Directory.Exists(regionDir)) continue;
+
+            foreach (string regionFile in Directory.GetFiles(regionDir, "r.*.*.mca"))
+            {
+                using var region = new RegionFile(regionFile);
+                foreach ((int localX, int localZ) in region.EnumeratePresentChunks())
+                {
+                    CompoundTag chunk = region.ReadChunk(localX, localZ);
+                    if (chunk.Get<ListTag>("block_entities") is not { } blockEntities) continue;
+
+                    foreach (NbtTag be in blockEntities)
+                    {
+                        if (be is not CompoundTag bec) continue;
+                        if (bec.Get<StringTag>("id")?.Value != "create:track") continue;
+                        if (bec.Get<IntTag>("x") is not { } xt || bec.Get<IntTag>("y") is not { } yt || bec.Get<IntTag>("z") is not { } zt) continue;
+                        if (bec.Get<ListTag>("Connections") is not { } connections) continue;
+
+                        var key = (dimLabel, xt.Value, yt.Value, zt.Value);
+                        var list = new List<(string, (int, int, int)[], bool)>();
+                        foreach (NbtTag connTag in connections)
+                        {
+                            if (connTag is not CompoundTag conn) continue;
+                            var posResult = ConnectionPositions(conn);
+                            if (posResult is null) continue;
+                            (var positions, bool migrated) = posResult.Value;
+                            list.Add((ConnectionIdentity(conn), positions, migrated));
+                        }
+                        into[key] = list;
+                    }
+                }
+            }
+        }
+    }
+
+    Console.WriteLine($"Scanning source '{sourceWorld}' for create:track block entities...");
+    Scan(sourceWorld, sourceTracks);
+    Console.WriteLine($"  found {sourceTracks.Count} track positions.");
+
+    Console.WriteLine($"Scanning target '{targetWorld}' for create:track block entities...");
+    Scan(targetWorld, targetTracks);
+    Console.WriteLine($"  found {targetTracks.Count} track positions.");
+
+    int okMigrated = 0, okUnmigrated = 0, positionFault = 0, connectionMissing = 0, extraConnection = 0, missingPositionInTarget = 0;
+    var issues = new List<string>();
+
+    foreach ((var key, List<(string Identity, (int, int, int)[] Positions, bool Migrated)> srcConns) in sourceTracks)
+    {
+        if (!targetTracks.TryGetValue(key, out List<(string Identity, (int, int, int)[] Positions, bool Migrated)>? tgtConns))
+        {
+            missingPositionInTarget++;
+            continue;
+        }
+
+        var tgtByIdentity = tgtConns.ToLookup(c => c.Identity);
+        var matchedTargetIdentities = new HashSet<string>();
+
+        foreach ((string identity, (int, int, int)[] srcPositions, bool _) in srcConns)
+        {
+            var candidates = tgtByIdentity[identity].ToList();
+            if (candidates.Count == 0)
+            {
+                connectionMissing++;
+                issues.Add($"[{key.Dim}] ({key.X},{key.Y},{key.Z}) CONNECTION MISSING -- no target connection matches identity {identity}");
+                continue;
+            }
+
+            matchedTargetIdentities.Add(identity);
+            (string, (int, int, int)[] Positions, bool Migrated) match = candidates[0];
+            bool same = srcPositions.Length == match.Positions.Length
+                        && srcPositions.Zip(match.Positions).All(p => p.First == p.Second);
+            if (same)
+            {
+                if (match.Migrated) okMigrated++; else okUnmigrated++;
+            }
+            else
+            {
+                positionFault++;
+                string srcStr = string.Join(";", srcPositions.Select(p => $"({p.Item1},{p.Item2},{p.Item3})"));
+                string tgtStr = string.Join(";", match.Positions.Select(p => $"({p.Item1},{p.Item2},{p.Item3})"));
+                issues.Add($"[{key.Dim}] ({key.X},{key.Y},{key.Z}) POSITION FAULT (target migrated={match.Migrated}) -- source Positions=[{srcStr}] target Positions=[{tgtStr}]");
+            }
+        }
+
+        foreach (string tgtIdentity in tgtConns.Select(c => c.Identity).Distinct())
+        {
+            if (matchedTargetIdentities.Contains(tgtIdentity)) continue;
+            if (srcConns.Any(c => c.Identity == tgtIdentity)) continue; // already counted as OK/fault above
+            extraConnection++;
+            issues.Add($"[{key.Dim}] ({key.X},{key.Y},{key.Z}) EXTRA CONNECTION -- target has a connection with no source counterpart: {tgtIdentity}");
+        }
+    }
+
+    Console.WriteLine();
+    Console.WriteLine("== compare-tracks summary ==");
+    Console.WriteLine($"  OK, migrated (target has Pos, correctly matches source):  {okMigrated}");
+    Console.WriteLine($"  OK, unmigrated (target chunk never loaded on server yet): {okUnmigrated}");
+    Console.WriteLine($"  POSITION FAULT (matched, positions differ):               {positionFault}");
+    Console.WriteLine($"  CONNECTION MISSING (whole edge dropped):                  {connectionMissing}");
+    Console.WriteLine($"  EXTRA CONNECTION (no source counterpart):                 {extraConnection}");
+    Console.WriteLine($"  Track position missing from target entirely:             {missingPositionInTarget}");
+    Console.WriteLine();
+    if (issues.Count > 0)
+    {
+        Console.WriteLine("== issues ==");
+        foreach (string i in issues) Console.WriteLine("  " + i);
     }
 
     return 0;

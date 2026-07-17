@@ -36,7 +36,6 @@ public static class CreateTracksSchema
     public static readonly CompoundSchema Location = new("CreateTracks.Location");
     public static readonly CompoundSchema VectorWrapper = new("CreateTracks.VectorWrapper");
     public static readonly CompoundSchema SmoothingEntry = new("CreateTracks.SmoothingEntry");
-    public static readonly CompoundSchema EdgePosition = new("CreateTracks.EdgePosition");
     public static readonly CompoundSchema SignalBlockEntry = new("CreateTracks.SignalBlockEntry");
     public static readonly CompoundSchema DimensionPaletteEntry = new("CreateTracks.DimensionPaletteEntry");
     public static readonly CompoundSchema Train = new("CreateTracks.Train");
@@ -89,7 +88,11 @@ public static class CreateTracksSchema
             .RecurseList("Starts", VectorWrapper)
             .RecurseList("Normals", VectorWrapper)
             .RecurseList("Axes", VectorWrapper)
-            .RecurseList("Positions", EdgePosition)
+            // Same shape, same confirmed 100% target-side migration failure, as create:track's own
+            // per-block Connections[].Positions[] (CLAUDE.md §6.5.39) -- this is the world-level
+            // RailGraph's own independent copy of the same geometry, not shared storage with the block
+            // entity, so it needs the identical proactive fix.
+            .Transform("Positions", TrackGeometrySchemas.MigratePositionsList)
             .RecurseList("Smoothing", SmoothingEntry)
             // Casing: the cosmetic block used to visually clad this track segment -- a real block id,
             // same treatment as any other block palette reference.
@@ -108,9 +111,6 @@ public static class CreateTracksSchema
 
         VectorWrapper
             .PassThrough("V");
-
-        EdgePosition
-            .PassThrough("X", "Y", "Z");
 
         // Smoothing[].V is a bare Int (a smoothing radius/segment-count?), unlike VectorWrapper's V
         // (a 3-element double list) -- confirmed via real content, different shape despite same key name.

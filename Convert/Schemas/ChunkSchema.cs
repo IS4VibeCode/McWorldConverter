@@ -159,7 +159,11 @@ public static class ChunkSchema
             .RecurseList("OutputTanks", FluidTankSchemas.TankEntry)
             .Defer("Targets", "Create Display Link target list -- block position/config, not yet reviewed for ID content")
             .Defer("Instructions", "Create train schedule instructions -- may reference station names or data-driven conditions, not yet reviewed")
-            .Defer("Connections", "kinetic/rope connections -- not yet reviewed for ID content")
+            // create:track's own Connections[].Positions[] shape change (X/Y/Z -> Pos IntArray[3])
+            // has a confirmed 100% target-side migration failure rate (§6.5.39) -- dispatches on the
+            // sibling "id" field, falling back to the original blanket defer for every other block
+            // entity's own (unreviewed, differently-shaped) "Connections" field.
+            .Transform("Connections", TrackGeometrySchemas.DispatchBlockEntityConnections)
             .Defer("ConnectedInput", "wraps a Controller position + Data payload -- not yet reviewed for ID content")
             .Defer("GroupedItems", "wraps a 'Grid' -- likely nested item data, not yet reviewed")
             .Defer("BogeyData", "train bogey cosmetic style -- BogeyStyle may be a data-driven registry ID")
