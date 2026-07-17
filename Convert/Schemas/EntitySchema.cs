@@ -231,8 +231,9 @@ public static class EntitySchema
                 // (appear on Passengers, which recurses back into this same Entity schema)
                 "UpdatesOwnRotation", "Placed", "Pitch", "Yaw", "InitialOrientation", "CachedMotion",
                 // train carriage entity (create:carriage_contraption, reached via CreateTracksSchema's
-                // Trains[].Carriages[].Entity) -- index into the train's carriage list, train's own ID
-                "CarriageIndex", "TrainId")
+                // Trains[].Carriages[].Entity) -- index into the train's carriage list, train's own ID,
+                // and a forced-yaw override for the carriage's visual rotation -- numeric, no content ID
+                "CarriageIndex", "TrainId", "ForceYaw")
             .Defer("Brain", "mob brain memories -- observed carrying sniffer_explored_positions " +
                             "(dimension + block pos refs, not a content ID), but not reviewed for every mob's memory shape")
             .Defer("Gossips", "villager reputation records; observed empty in every sample so far, shape not confirmed with real content")

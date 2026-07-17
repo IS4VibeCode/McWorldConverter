@@ -140,7 +140,47 @@ public static class ItemComponentization
             return true;
         }
 
+        // minecraft:filled_map -- vanilla, but "map" -> minecraft:map_id is scoped to this one item id
+        // (same class of DFU gap already confirmed for display.color: a fixer keyed to a specific
+        // vanilla item, not a structural any-item transform, so leaving it to DFU isn't safe just
+        // because the item itself is vanilla). Confirmed via a real world_neoforge_sample player: the
+        // target shape is a bare components["minecraft:map_id"] = <the same int>, no wrapper, and the
+        // "tag" key is entirely absent afterward -- not left as an empty compound.
+        if (id == "minecraft:filled_map" && tag.Get<IntTag>("map") is { } mapId)
+        {
+            ComponentizeMap(target, tag, mapId, path, ctx);
+            return true;
+        }
+
         return false;
+    }
+
+    /// <summary>
+    /// See the call site's comment: a real live-tested map (this project's own <c>world_sample</c>,
+    /// reported by the user as rendering with no map contents at all after conversion despite
+    /// <c>data/map_&lt;N&gt;.dat</c> itself copying through byte-identical) confirmed <c>tag.map</c> was
+    /// never being converted to <c>components["minecraft:map_id"]</c> on a live server -- leaving the
+    /// item in its 1.20.1 shape indefinitely, not just cosmetically stale. Since the shape is a single
+    /// bare int with no further structure, this is componentized directly rather than routed through
+    /// <see cref="FinishComponentization"/>'s generic leftover-sweep machinery.
+    /// </summary>
+    private static void ComponentizeMap(CompoundTag parent, CompoundTag tag, IntTag mapId, string path, ConversionContext ctx)
+    {
+        var components = new CompoundTag(null) { ["minecraft:map_id"] = new IntTag("minecraft:map_id", mapId.Value) };
+
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k == "map") continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.map (1.20.1 shape)", "components[\"minecraft:map_id\"] (1.21.1 shape)");
     }
 
     /// <summary>
