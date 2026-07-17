@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using NoNBT;
 using NoNBT.Tags;
 using McWorldConverter.Anvil;
@@ -95,6 +96,7 @@ public static class WorldConverter
         var writeCtx = new ConversionContext();
         WriteLevelDat(sourcePath, outputPath, writeCtx);
         WritePlayerFiles(sourcePath, outputPath, writeCtx);
+        WriteStatsFiles(sourcePath, outputPath, writeCtx);
         WriteCreateTracksDat(sourcePath, outputPath, writeCtx);
 
         List<string> dimensionRoots = ConversionRunner.DiscoverDimensionRoots(sourcePath).ToList();
@@ -161,6 +163,26 @@ public static class WorldConverter
             PlayerDataSchema.Root.Apply(player, "playerdata", ctx);
             string relativePath = Path.GetRelativePath(sourcePath, file);
             NbtIo.SaveFile(Path.Combine(outputPath, relativePath), player);
+        }
+    }
+
+    /// <summary>Rewrites stale ids in every player's stats.json (CLAUDE.md §6.5.28's own "own low
+    /// priority task", now built -- see <see cref="StatsFileSubstitution"/>). Plain JSON, not NBT;
+    /// skips rewriting a file if nothing in it actually needed substitution, since the byte-copy in
+    /// <see cref="Convert"/> already placed an identical copy at the destination.</summary>
+    private static void WriteStatsFiles(string sourcePath, string outputPath, ConversionContext ctx)
+    {
+        string statsDir = Path.Combine(sourcePath, "stats");
+        if (!Directory.Exists(statsDir)) return;
+
+        foreach (string file in Directory.GetFiles(statsDir, "*.json"))
+        {
+            string relativePath = Path.GetRelativePath(sourcePath, file).Replace('\\', '/');
+            JsonNode? root = JsonNode.Parse(File.ReadAllText(file));
+            if (root is null) continue;
+
+            if (StatsFileSubstitution.Substitute(root, relativePath, ctx))
+                File.WriteAllText(Path.Combine(outputPath, relativePath), root.ToJsonString());
         }
     }
 
