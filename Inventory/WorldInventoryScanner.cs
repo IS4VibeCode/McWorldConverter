@@ -1,4 +1,5 @@
 using McWorldConverter.Anvil;
+using McWorldConverter.Convert;
 using McWorldConverter.Nbt;
 using NoNBT;
 using NoNBT.Tags;
@@ -190,23 +191,21 @@ public static class WorldInventoryScanner
     }
 
     /// <summary>
-    /// Recurses through arbitrary NBT looking for anything shaped like an item stack:
-    /// a compound with a string "id" and a byte "Count" (the 1.20.1 shape; DataVersion 3465
-    /// predates the 1.20.5 componentized "count"/"components" rename -- see CLAUDE.md §4).
-    /// This structural match, rather than enumerating known container field names, is what makes
-    /// the scan cover nested shulker boxes, bundles, mob equipment, villager offers, Create
-    /// contraption snapshots, and anything else shaped the same way without special-casing each one.
+    /// Recurses through arbitrary NBT looking for anything shaped like an item stack, via
+    /// <see cref="ItemShapeDetection.LooksLikeItemStack"/> (also shared with
+    /// <see cref="ConversionContext"/>'s PassThrough/Defer item-hiding guard -- one definition, not two
+    /// that could drift). This structural match, rather than enumerating known container field names,
+    /// is what makes the scan cover nested shulker boxes, bundles, mob equipment, villager offers,
+    /// Create contraption snapshots, and anything else shaped the same way without special-casing each
+    /// one.
     /// </summary>
     private static void WalkForItems(NbtTag tag, InventoryReport report)
     {
         switch (tag)
         {
             case CompoundTag compound:
-                if (compound.Get<StringTag>("id")?.Value is { } itemId &&
-                    compound.Get<ByteTag>("Count")?.Value is { } count)
-                {
+                if (ItemShapeDetection.LooksLikeItemStack(compound, out string itemId, out byte count))
                     report.AddItem(itemId, count);
-                }
 
                 foreach (NbtTag child in compound.Values)
                     WalkForItems(child, report);

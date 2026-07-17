@@ -26,6 +26,18 @@ public sealed class SubstitutionEntry
     public long Count { get; set; }
 }
 
+/// <summary>A real item stack whose container is gone on target (CLAUDE.md §4a's "relocate" rule) --
+/// queued for <see cref="SalvageVault"/> rather than reported as Unknown/blocking, since there IS a
+/// known-safe destination for it once the vault has room. Kept as full instances (not
+/// count-collapsed like <see cref="ReportEntry"/>) since each one is real, distinct item data the vault
+/// needs to actually place, not just a sample.</summary>
+public sealed class RelocationCandidate
+{
+    public required string OriginPath { get; init; }
+    public required NoNBT.Tags.CompoundTag Item { get; init; }
+    public required string Reason { get; init; }
+}
+
 public sealed class ReportEntry
 {
     public required string NormalizedPath { get; init; }
@@ -46,14 +58,81 @@ public sealed class ConversionContext
 {
     private readonly Dictionary<(string Path, ReportKind Kind, NbtTagType Type), ReportEntry> _reports = new();
     private readonly Dictionary<(string Path, string From, string To), SubstitutionEntry> _substitutions = new();
+    private readonly List<RelocationCandidate> _relocations = new();
 
     public long HandledCount { get; private set; }
 
     public void MarkHandled() => HandledCount++;
 
-    public void Defer(string path, NbtTag tag, string reason) => Report(path, tag, ReportKind.Deferred, reason);
+    public void Defer(string path, NbtTag tag, string reason)
+    {
+        Report(path, tag, ReportKind.Deferred, reason);
+        ScanForHiddenItems(tag, path);
+    }
 
     public void ReportUnknown(string path, NbtTag tag) => Report(path, tag, ReportKind.Unknown, null);
+
+    private void ReportUnknown(string path, NbtTag tag, string reason) => Report(path, tag, ReportKind.Unknown, reason);
+
+    /// <summary>
+    /// Marks a PassThrough'd field as handled, same as a bare <see cref="MarkHandled"/>, but first
+    /// recursively checks its value for anything shaped like a hidden item stack -- see
+    /// <see cref="ScanForHiddenItems"/>'s doc comment for why PassThrough needs this too, not just
+    /// Defer.
+    /// </summary>
+    public void MarkHandledAndScan(NbtTag value, string path)
+    {
+        ScanForHiddenItems(value, path);
+        MarkHandled();
+    }
+
+    /// <summary>
+    /// Recursively scans an arbitrary NBT subtree for anything shaped like a 1.20.1 item stack
+    /// (<see cref="ItemShapeDetection.LooksLikeItemStack"/>) and reports it as Unknown (aborting the
+    /// run, per §4a) if found. Both <c>PassThrough</c> ("DFU handles this, nothing to check") and
+    /// <c>Defer</c> ("recognized shape, real logic not built yet") used to be terminal actions that
+    /// never looked inside their own value at all -- neither is actually a proof that no item is
+    /// hiding inside, and this project has already found real bugs in exactly this blind spot (a
+    /// sculk transmitter's <c>linked_pos</c>, a backpack's own dye color, a golden-apple stack's real
+    /// count -- all previously "handled" fields that turned out to need real logic). Deliberately does
+    /// NOT stop recursing once one match is found -- a container holding an unhandled item may itself
+    /// be nested arbitrarily deep inside another one, and each distinct path is worth surfacing on its
+    /// own, same as every other report kind in this class.
+    /// </summary>
+    private void ScanForHiddenItems(NbtTag tag, string path)
+    {
+        switch (tag)
+        {
+            case CompoundTag compound:
+                if (ItemShapeDetection.LooksLikeItemStack(compound, out _, out _))
+                {
+                    ReportUnknown(path, compound,
+                        "item-shaped compound found nested inside a PassThrough/Defer'd field -- needs an explicit schema entry, not a free pass");
+                }
+
+                foreach ((string key, NbtTag value) in compound)
+                    ScanForHiddenItems(value, $"{path}/{key}");
+                break;
+
+            case ListTag list:
+            {
+                int i = 0;
+                foreach (NbtTag element in list) { ScanForHiddenItems(element, $"{path}[{i}]"); i++; }
+                break;
+            }
+        }
+    }
+
+    /// <summary>Queues a real item stack for the salvage vault rather than reporting it as Unknown --
+    /// marks handled since there IS a known-safe destination for it (once the vault has room, checked
+    /// separately by <see cref="SalvageVault"/> against the total count across the whole world).</summary>
+    public void Relocate(string path, NoNBT.Tags.CompoundTag item, string reason)
+    {
+        MarkHandled();
+        _relocations.Add(new RelocationCandidate { OriginPath = path, Item = item, Reason = reason });
+    }
+
+    public IReadOnlyList<RelocationCandidate> Relocations => _relocations;
 
     /// <summary>An ID was actually rewritten in place per CLAUDE.md §4a's "substitute" rule.</summary>
     public void ReportSubstituted(string path, string from, string to)

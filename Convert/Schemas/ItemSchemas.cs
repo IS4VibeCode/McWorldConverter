@@ -36,8 +36,21 @@ public static class ItemSchemas
 
     /// <summary>A third "Inventory" shape (alongside the flat-list and ChunkSchema.OrderedInventory
     /// forms): <c>{ Size, Compartments, Items: [...] }</c>, found nested inside a backpack item's
-    /// own tag (a bag-in-a-bag).</summary>
+    /// own tag (a bag-in-a-bag). "Compartments" is a bare list of item stacks directly (confirmed real
+    /// via ConversionContext's item-hiding guard: elements are plain <c>{id, Count}</c>, not a wrapper),
+    /// a second inventory-like list alongside "Items" rather than a compartment-count integer as the
+    /// name alone might suggest.</summary>
     public static readonly CompoundSchema CompartmentedInventory = new("CompartmentedInventory");
+
+    /// <summary>One page of a paginated guide/catalog-style book item's own "Pages" list (previously
+    /// blanket-PassThrough'd alongside genuinely ID-free Create book-like flags -- "Type"/"Readonly"/
+    /// "PreviouslyOpenedPage" -- until ConversionContext's item-hiding guard found real item content
+    /// nested inside "Pages" specifically). Each page holds a list of "Entries", each with an "Icon"
+    /// item stack.</summary>
+    public static readonly CompoundSchema PageEntry = new("PageEntry");
+
+    /// <summary>One entry within a page's own "Entries" list -- carries a display "Icon" item stack.</summary>
+    public static readonly CompoundSchema PageEntryItem = new("PageEntryItem");
 
     static ItemSchemas()
     {
@@ -69,13 +82,35 @@ public static class ItemSchemas
 
         CompartmentedInventory
             .PassThrough("Size")
-            .Defer("Compartments", "likely nested item/slot compartment data, not yet reviewed")
+            .RecurseList("Compartments", ItemStack)
             .RecurseList("Items", ItemStack);
 
+        PageEntryItem
+            .Recurse("Icon", ItemStack)
+            // Confirmed real via a second full-world run: a checklist-style page entry -- "Checked"
+            // (Byte, checkbox state) and "Text" (a serialized JSON text component, cosmetic label),
+            // no content IDs beyond the Icon item stack already handled above.
+            .PassThrough("Checked", "Text");
+
+        PageEntry
+            .RecurseList("Entries", PageEntryItem);
+
         ItemStack
-            .PassThrough("Count", "Slot")
+            // Confirmed via a real live server test: a real 64-stack of golden apples in an
+            // another_furniture:drawer (an ordinary block-entity container) came back reset to
+            // "count: 1" after a real server load, even though our own Phase 1 output correctly
+            // preserved "Count: 64b" untouched -- DFU does not reliably carry the real value through
+            // this rename for block-entity items either, the same gap already found and fixed for
+            // entity-embedded items (EntitySchema.EntityItemStack). See
+            // ItemComponentization.RenameCountToLowercaseInt's doc comment for the full history.
+            .Transform("Count", ItemComponentization.RenameCountToLowercaseInt)
+            .PassThrough("Slot")
             .Substitute("id", Substitutions.BlockAndItemIds, "item ID needs target-existence check (§6.3, §4a)")
-            .Recurse("tag", ItemTag)
+            // Most items just recurse into the generic ItemTag walk, but a real modded container
+            // (Inmis backpacks, Scout satchels) needs its "tag" actually componentized into a real
+            // "components" compound, or its contents are silently dropped on target -- see
+            // ItemComponentization's doc comment.
+            .Transform("tag", ItemComponentization.DispatchItemTag)
             // Some mods (Inmis backpacks?) wrap the stack one level deeper: Items[] -> { Stack: {id, Count, tag} }
             // rather than Items[] holding the stack fields directly. Registering it on ItemStack itself is
             // harmless for plain stacks (the key just never appears there) and covers both shapes uniformly.
@@ -111,11 +146,11 @@ public static class ItemSchemas
             .Defer("MatchedAttributes", "may reference attribute IDs needing a check, like player Attributes")
             .Defer("Decorations", "banner-pattern-like decoration list (shields); may carry data-driven pattern IDs, not yet reviewed")
             .Defer("SequencedAssembly", "Create sequenced-assembly tracking -- 'id' likely a recipe/step reference needing a check")
-            .Defer("Contraption",
-                "Create's moving-contraption snapshot -- CLAUDE.md's largest documented research task " +
-                "(§4a, §6.3.3 category 3). A real example exists on a create:minecart_contraption item: " +
-                "Type/Blocks/FluidStorage/SubContraptions/CapturedMultiblocks/DisabledActors/Actors/Superglue. " +
-                "Needs a dedicated schema, not a blanket defer, once we get to Create's contraption format.")
+            .Recurse("Contraption", ContraptionSchema.Contraption)
+            // A paginated guide/catalog-style book's own page list -- confirmed real via
+            // ConversionContext's item-hiding guard to hold real "Icon" item stacks per entry, not just
+            // cosmetic bookmark state as originally guessed alongside "Type"/"Readonly".
+            .RecurseList("Pages", PageEntry)
             .PassThrough(
                 "Damage", "RepairCost", "Unbreakable", "display", "HideFlags", "CustomModelData",
                 "AttributeModifiers", "SkullOwner", "Fireworks", "Charged", "charged", "blockPos",
@@ -126,14 +161,31 @@ public static class ItemSchemas
                 // Immersive Melodies (note-block/record mod) state -- config data, no IDs
                 "enabled_tracks", "melody", "playing", "start_time", "music_url",
                 // Create minecart contraption / misc small flags and book-like variants, no IDs
-                "linked", "Type", "Readonly", "Pages", "PreviouslyOpenedPage",
+                "linked", "Type", "Readonly", "PreviouslyOpenedPage",
                 // Create Display Link / lectern-style block position reference; filtered search title
                 "SelectedConductor", "filtered_title",
                 // Create "filter" item's own matching flags
                 "RespectNBT", "Blacklist", "WhitelistMode",
                 // schematic/structure-block-as-item fields; UUID-style refs; misc cosmetic
                 "Anchor", "Owner", "Deployed", "Rotation", "File", "Mirror", "Bounds", "readonly",
-                "broken", "UniqueId");
+                "broken", "UniqueId",
+                // origin unresearched mod flag (byte, no ID content) found on real full-world items --
+                // "TsSaRemove" appears on worn armor and nested BlockEntityTag/Stack items alike
+                "TsSaRemove",
+                // "copy paste"-style filtering-tool state (a compound with just a "Filtering" bool inside)
+                "CopiedValues",
+                // rank/currency plugin marker fields on an item tag -- plain flags/counters, no IDs
+                "series", "valid", "value", "rnk_currency",
+                // numeric mechanism state (e.g. a stored redstone/rotational power level) found nested
+                // inside a Create-style block-entity-as-item's own item tag -- same "no content ID" class as
+                // ChunkSchema.BlockEntity's own "Power" PassThrough entry
+                "Power");
+            // "data" (PackID/Offset/id/CustomEntityData) and "Schedule" (Cyclic/Entries) are deferred
+            // rather than passed through -- both are opaque compounds from unresearched mods whose
+            // inner "id"/"Entries" fields could plausibly reference content, unlike the flat flags above.
+            ItemTag
+                .Defer("data", "cosmetic-looking compound (PackID/Offset/id/CustomEntityData) from an unresearched mod on a worn-armor item tag -- the inner \"id\" could be a content reference, not yet confirmed safe to pass through")
+                .Defer("Schedule", "compound (Cyclic/Entries) from an unresearched mod's item tag -- \"Entries\" shape not reviewed, could carry IDs");
 
         BlockEntityTag
             .Substitute("id", Substitutions.BlockAndItemIds, "block entity ID needs target-existence check (§6.3)")

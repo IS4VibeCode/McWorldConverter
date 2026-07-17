@@ -29,7 +29,10 @@ public static class LevelDatSchema
                 "BorderSizeLerpTime", "raining", "rainTime", "BorderSize", "BorderSizeLerpTarget",
                 "DayTime", "BorderWarningTime", "GameRules", "CustomBossEvents", "DragonFight",
                 "version", "confirmedExperimentalSettings", "forgeLifecycle",
-                "neoDayTimeFraction", "neoDayTimePerTick")
+                "neoDayTimeFraction", "neoDayTimePerTick",
+                // Better End's own dragon-fight bookkeeping, mirroring vanilla's "DragonFight" -- pure
+                // bookkeeping (HasDragonEverSpawned/FirstExitPortalSpawn/NumberTimesDragonKilled), no content IDs
+                "bei_ExtraDragonFight")
             .Recurse("Version", Version)
             .Handle("ServerBrands", (v, p, c) => c.Defer(p, v, "must rewrite to [\"neoforge\"] for target (§5)"))
             .PassThrough("WasModded", "DataVersion")

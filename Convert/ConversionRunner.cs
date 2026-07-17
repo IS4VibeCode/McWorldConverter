@@ -5,41 +5,6 @@ using NoNBT.Tags;
 
 namespace McWorldConverter.Convert;
 
-/// <summary>One region file's worth of chunks, walked (and possibly mutated in place by §4a
-/// substitution rules) and ready to be handed to <see cref="Anvil.RegionFile.WriteRegion"/>.</summary>
-public sealed class RegionWalkResult
-{
-    /// <summary>Absolute path to the dimension root this region file belongs to (the world root
-    /// itself for the overworld, or e.g. ".../DIM-1", ".../dimensions/deeperdarker/otherside").</summary>
-    public required string DimensionRoot { get; init; }
-
-    /// <summary>"region" or "entities" -- which sibling directory under the dimension root this file
-    /// came from, since both use the identical Anvil container format.</summary>
-    public required string SubdirName { get; init; }
-    public required string RegionFileName { get; init; }
-    public required List<(int LocalX, int LocalZ, CompoundTag Chunk, uint Timestamp)> Chunks { get; init; }
-}
-
-/// <summary>Everything <see cref="ConversionRunner.RunFullCollecting"/> parsed and walked, kept
-/// around (rather than discarded like plain validation) so <see cref="WorldConverter"/> can write
-/// the actual mutated trees back out instead of byte-copying the untouched source files.</summary>
-public sealed class FullWalkResult
-{
-    public required ConversionContext Context { get; init; }
-
-    /// <summary>The whole level.dat root tag (not just its "Data" child), already walked through
-    /// <see cref="Schemas.LevelDatSchema"/> -- any §4a substitutions have already been applied.</summary>
-    public required CompoundTag LevelDatRoot { get; init; }
-
-    /// <summary>Each playerdata/*.dat file's path (relative to the world root) and its walked tree.</summary>
-    public required List<(string RelativePath, CompoundTag Tree)> PlayerFiles { get; init; }
-
-    public required List<RegionWalkResult> Regions { get; init; }
-
-    /// <summary>Same as <see cref="Regions"/> but for entities/*.mca -- see <see cref="Schemas.EntitySchema"/>.</summary>
-    public required List<RegionWalkResult> EntityRegions { get; init; }
-}
-
 /// <summary>
 /// Dry-run driver: walks level.dat, all playerdata/*.dat, and the single largest region file (by
 /// bytes) through the schemas in <see cref="Schemas"/>, producing a report of what's recognized vs.
@@ -84,29 +49,31 @@ public static class ConversionRunner
     }
 
     /// <summary>
-    /// Full validation for worlds small enough to afford it (see <see cref="WorldConverter"/>):
-    /// level.dat, all playerdata/*.dat, and every chunk in every region file across every
-    /// discovered dimension. Does <b>not</b> cover entities/poi region files or world/data/*.dat --
-    /// no schema exists for those shapes yet, so they are copied through unvalidated by
-    /// <see cref="WorldConverter"/> rather than blocking on schema gaps that don't exist yet.
+    /// Full validation for worlds of any size: level.dat, all playerdata/*.dat, every chunk in every
+    /// region/entities/poi file across every discovered dimension, and world/data/create_tracks.dat (if
+    /// present). Does <b>not</b> cover any other world/data/*.dat file (accumulative_data.dat,
+    /// fabricRegistry.dat, etc.) -- no schema exists for those shapes yet, so they are copied through
+    /// unvalidated by <see cref="WorldConverter"/> rather than blocking on schema gaps that don't exist
+    /// yet.
+    /// <para/>
+    /// Deliberately does not retain any parsed chunk/player/level tree -- each is discarded right
+    /// after its schema walk, so peak memory stays bounded by one region file's worth of chunks
+    /// (plus the <see cref="ConversionContext"/> report, which per its own doc comment collapses
+    /// per-path regardless of world size) rather than growing with total world size. An earlier
+    /// design (<c>RunFullCollecting</c>/<c>FullWalkResult</c>, since removed) kept every walked tree
+    /// in memory for the whole run so <see cref="WorldConverter"/> could write mutated trees back out
+    /// without re-parsing -- that OOM'd on the real ~10 GB world. <see cref="WorldConverter"/> now
+    /// re-walks the source a second time (via its own streaming write pass) instead of reusing this
+    /// pass's trees, trading one extra full read+re-parse of the source world for flat memory use.
     /// </summary>
-    public static ConversionContext RunFull(string worldPath) => RunFullCollecting(worldPath).Context;
-
-    /// <summary>
-    /// Same walk as <see cref="RunFull"/>, but keeps every parsed (and possibly §4a-substituted)
-    /// tree around instead of discarding it, so <see cref="WorldConverter"/> can write the mutated
-    /// trees back out rather than byte-copying the original files unchanged.
-    /// </summary>
-    public static FullWalkResult RunFullCollecting(string worldPath)
+    public static ConversionContext RunFullValidateOnly(string worldPath)
     {
         var ctx = new ConversionContext();
 
-        CompoundTag levelRoot = NbtIo.LoadFile(Path.Combine(worldPath, "level.dat"));
-        CompoundTag level = levelRoot.Get<CompoundTag>("Data")
+        CompoundTag level = NbtIo.LoadFile(Path.Combine(worldPath, "level.dat")).Get<CompoundTag>("Data")
             ?? throw new InvalidDataException("level.dat has no top-level 'Data' compound.");
         LevelDatSchema.Data.Apply(level, "level.dat", ctx);
 
-        var playerFiles = new List<(string, CompoundTag)>();
         string playerDataDir = Path.Combine(worldPath, "playerdata");
         if (Directory.Exists(playerDataDir))
         {
@@ -115,35 +82,74 @@ public static class ConversionRunner
                 if (!IsRealPlayerDataFile(file)) continue;
                 CompoundTag player = NbtIo.LoadFile(file);
                 PlayerDataSchema.Root.Apply(player, "playerdata", ctx);
-                playerFiles.Add((Path.GetRelativePath(worldPath, file), player));
             }
         }
 
         List<string> dimensionRoots = DiscoverDimensionRoots(worldPath).ToList();
-        List<RegionWalkResult> regions = WalkRegionLikeDirectory(dimensionRoots, "region", "region", ChunkSchema.Root, ctx);
-        List<RegionWalkResult> entityRegions = WalkRegionLikeDirectory(dimensionRoots, "entities", "entities", EntitySchema.Root, ctx);
+        WalkRegionLikeDirectoryValidateOnly(dimensionRoots, "region", "region", ChunkSchema.Root, ctx);
+        WalkRegionLikeDirectoryValidateOnly(dimensionRoots, "entities", "entities", EntitySchema.Root, ctx);
+        WalkRegionLikeDirectoryValidateOnly(dimensionRoots, "poi", "poi", PoiSchema.Root, ctx);
 
-        return new FullWalkResult
+        string createTracksFile = Path.Combine(worldPath, "data", "create_tracks.dat");
+        if (File.Exists(createTracksFile))
         {
-            Context = ctx,
-            LevelDatRoot = levelRoot,
-            PlayerFiles = playerFiles,
-            Regions = regions,
-            EntityRegions = entityRegions,
-        };
+            CompoundTag createTracks = NbtIo.LoadFile(createTracksFile);
+            CreateTracksSchema.Root.Apply(createTracks, "data/create_tracks.dat", ctx);
+        }
+
+        foreach ((string fileName, CompoundSchema schema) in WorldDataFileSchemas)
+        {
+            string file = Path.Combine(worldPath, "data", fileName);
+            if (!File.Exists(file)) continue;
+            CompoundTag root = NbtIo.LoadFile(file);
+            schema.Apply(root, $"data/{fileName}", ctx);
+        }
+
+        // command_storage_<namespace>.dat -- one per namespace any datapack has used with
+        // "/data storage", so matched by pattern rather than a fixed filename list.
+        string dataDir = Path.Combine(worldPath, "data");
+        if (Directory.Exists(dataDir))
+        {
+            foreach (string file in Directory.GetFiles(dataDir, "command_storage_*.dat"))
+            {
+                CompoundTag root = NbtIo.LoadFile(file);
+                WorldDataSchemas.CommandStorageRoot.Apply(root, $"data/{Path.GetFileName(file)}", ctx);
+            }
+        }
+
+        return ctx;
     }
+
+    /// <summary>Every world/data/*.dat file with a real schema besides create_tracks.dat (handled
+    /// separately above since it also needs write-path support for §4a substitutions, unlike these --
+    /// none of them have any real Phase 1 rewrite yet, see CLAUDE.md §6.5.21/§6.5.22's audit).</summary>
+    internal static readonly IReadOnlyDictionary<string, CompoundSchema> WorldDataFileSchemas = new Dictionary<string, CompoundSchema>
+    {
+        ["accumulative_data.dat"] = WorldDataSchemas.AccumulativeDataRoot,
+        ["cardinal_world_components.dat"] = WorldDataSchemas.CardinalWorldComponentsRoot,
+        ["chunks.dat"] = WorldDataSchemas.ChunksRoot,
+        ["customportalapi.dat"] = WorldDataSchemas.CustomPortalApiRoot,
+        ["idcounts.dat"] = WorldDataSchemas.IdCountsRoot,
+        ["mfix_strongholds.dat"] = WorldDataSchemas.MfixStrongholdsRoot,
+        ["niftycarts.dat"] = WorldDataSchemas.NiftyCartsRoot,
+        ["raids.dat"] = WorldDataSchemas.RaidsRoot,
+        ["ritchiesprojectilelib_chunk_manager.dat"] = WorldDataSchemas.RitchiesProjectileLibChunkManagerRoot,
+        ["scoreboard.dat"] = WorldDataSchemas.ScoreboardRoot,
+        ["immersive_melodies.dat"] = WorldDataSchemas.ImmersiveMelodiesRoot,
+        ["immersive_melodies_settings.dat"] = WorldDataSchemas.ImmersiveMelodiesSettingsRoot,
+        ["random_sequences.dat"] = WorldDataSchemas.RandomSequencesRoot,
+    };
 
     /// <summary>
     /// Walks every ".mca" file in <paramref name="subdirName"/> under each discovered dimension root
     /// (used for both "region" chunk files and "entities" entity files -- same Anvil sector-packed
     /// container, different root NBT shape/schema), applying <paramref name="schema"/> to each root
-    /// tag and collecting the (possibly §4a-mutated) results for <see cref="WorldConverter"/> to
-    /// write back out.
+    /// tag purely for its report side effects on <paramref name="ctx"/>. Each chunk is discarded
+    /// immediately after its walk -- see <see cref="RunFullValidateOnly"/> for why.
     /// </summary>
-    private static List<RegionWalkResult> WalkRegionLikeDirectory(
+    private static void WalkRegionLikeDirectoryValidateOnly(
         IEnumerable<string> dimensionRoots, string subdirName, string pathLabel, CompoundSchema schema, ConversionContext ctx)
     {
-        var results = new List<RegionWalkResult>();
         foreach (string dimensionRoot in dimensionRoots)
         {
             string dir = Path.Combine(dimensionRoot, subdirName);
@@ -151,28 +157,14 @@ public static class ConversionRunner
 
             foreach (string regionFile in Directory.GetFiles(dir, "r.*.*.mca"))
             {
-                var chunks = new List<(int, int, CompoundTag, uint)>();
-                using (var region = new RegionFile(regionFile))
+                using var region = new RegionFile(regionFile);
+                foreach ((int localX, int localZ) in region.EnumeratePresentChunks())
                 {
-                    foreach ((int localX, int localZ) in region.EnumeratePresentChunks())
-                    {
-                        CompoundTag chunk = region.ReadChunk(localX, localZ);
-                        schema.Apply(chunk, pathLabel, ctx);
-                        var timestamp = (uint)region.GetTimestamp(localX, localZ).ToUnixTimeSeconds();
-                        chunks.Add((localX, localZ, chunk, timestamp));
-                    }
+                    CompoundTag chunk = region.ReadChunk(localX, localZ);
+                    schema.Apply(chunk, pathLabel, ctx);
                 }
-
-                results.Add(new RegionWalkResult
-                {
-                    DimensionRoot = dimensionRoot,
-                    SubdirName = subdirName,
-                    RegionFileName = Path.GetFileName(regionFile),
-                    Chunks = chunks,
-                });
             }
         }
-        return results;
     }
 
     /// <summary>
@@ -182,10 +174,10 @@ public static class ConversionRunner
     /// something snapshotted the directory), which is not a real player file and can't be parsed as
     /// one.
     /// </summary>
-    private static bool IsRealPlayerDataFile(string file) =>
+    internal static bool IsRealPlayerDataFile(string file) =>
         Guid.TryParse(Path.GetFileNameWithoutExtension(file), out _);
 
-    private static IEnumerable<string> DiscoverDimensionRoots(string worldPath)
+    internal static IEnumerable<string> DiscoverDimensionRoots(string worldPath)
     {
         if (Directory.Exists(Path.Combine(worldPath, "region")))
             yield return worldPath;

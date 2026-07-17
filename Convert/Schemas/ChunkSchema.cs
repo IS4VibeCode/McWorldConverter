@@ -31,6 +31,19 @@ public static class ChunkSchema
     /// profile data. Found on double-skull-style mechanisms.</summary>
     public static readonly CompoundSchema SkullPositionEntry = new("SkullPositionEntry");
 
+    /// <summary>One entry of "material_data" (keyed by kinetic-part name -- "cogwheel"/"shaft" on a
+    /// copycat_cogwheel, a face name on other copycat blocks): the disguise block reference (same
+    /// {Name, Properties} shape as a block palette entry) plus the real item that was consumed to
+    /// apply it. The consumedItem field was found by ConversionContext's PassThrough/Defer item-hiding
+    /// guard -- material_data had been a blanket Defer with no recursion into its own contents at all,
+    /// so this real item sat untouched in old {id, Count} shape indefinitely.</summary>
+    public static readonly CompoundSchema MaterialDataEntry = new("MaterialDataEntry");
+
+    /// <summary>A mob spawner's "SpawnData": <c>{entity: &lt;Entity&gt;}</c> -- confirmed real via
+    /// ConversionContext's item-hiding guard that this nested entity can be fully equipped
+    /// (HandItems/ArmorItems), not just a bare mob id.</summary>
+    public static readonly CompoundSchema SpawnDataEntry = new("SpawnDataEntry");
+
     static ChunkSchema()
     {
         BlockPaletteEntry
@@ -53,7 +66,12 @@ public static class ChunkSchema
 
         OrderedInventory
             .PassThrough("PositiveOrder", "Size", "RecipeTime", "ProcessingTime", "AppliedRecipe")
-            .Defer("Compartments", "likely nested item/slot compartment data (a third 'Inventory' shape variant), not yet reviewed")
+            // Confirmed real via ConversionContext's item-hiding guard: a bare list of plain item
+            // stacks, a second inventory-like list alongside "Items" (this is the schema actually
+            // exercised at the block-entity level via BrewinAndChewinSchemas.GenericInventoryHandling's
+            // CompoundTag branch -- ItemSchemas.CompartmentedInventory's own near-identical
+            // "Compartments" handling is a separate, unrelated call site for an item's own tag).
+            .RecurseList("Compartments", ItemSchemas.ItemStack)
             .RecurseList("Items", ItemSchemas.ItemStack);
 
         FilterEntry
@@ -68,6 +86,14 @@ public static class ChunkSchema
             .PassThrough("x", "y", "z", "SkullOwner")
             .Defer("id", "block/block-entity ID needs target-existence check (§6.3)")
             .Defer("note_block_sound", "sound event ID needs target-existence check");
+
+        MaterialDataEntry
+            .PassThrough("enableCT")
+            .Recurse("material", BlockPaletteEntry)
+            .Recurse("consumedItem", ItemSchemas.ItemStack);
+
+        SpawnDataEntry
+            .Recurse("entity", EntitySchema.Entity);
 
         BlockEntity
             .Substitute("id", Substitutions.BlockAndItemIds,
@@ -94,7 +120,10 @@ public static class ChunkSchema
             .Recurse("back_item", ItemSchemas.ItemStack)
             .Recurse("front_item", ItemSchemas.ItemStack)
             .RecurseList("Filters", FilterEntry) // plural -- per-side filter config wrapping an item stack, not the stack itself
-            .RecurseListOrCompound("Inventory", ItemSchemas.ItemStack, OrderedInventory)
+            // brewinandchewin:keg needs a slot-index remap (source's 9-slot layout -> target's
+            // 6-slot layout, see BrewinAndChewinSchemas) on top of the generic Inventory handling
+            // every other block entity gets; dispatches on the sibling "id" field.
+            .Transform("Inventory", BrewinAndChewinSchemas.DispatchInventory)
             .Recurse("OutputBuffer", ItemSchemas.SizedItemsWrapper)
             .Recurse("InputItems", ItemSchemas.SizedItemsWrapper)
             .Recurse("OutputItems", ItemSchemas.SizedItemsWrapper)
@@ -112,13 +141,18 @@ public static class ChunkSchema
             .Recurse("down_sign", SignFace)
             .Recurse("Skull", SkullPositionEntry)
             .Recurse("SkullUp", SkullPositionEntry)
-            .Defer("material_data", "Create kinetic-part appearance data (cogwheel/shaft keys) -- may reference block IDs, not yet reviewed")
+            // Keyed by kinetic-part/face name ("cogwheel"/"shaft" on copycat_cogwheel, or a face name
+            // on other copycat blocks) -- each entry holds a disguise block reference AND the real
+            // item consumed to apply it (confirmed real via ConversionContext's item-hiding guard,
+            // see MaterialDataEntry's doc comment).
+            .RecurseMap("material_data", MaterialDataEntry)
             .Defer("generation_settings", "contains a 'material' field that may be a block/material ID, not yet fully reviewed")
             // Create's fluid-tank shape changed mod-wide between the source and target versions
             // (confirmed on stable, unrenamed blocks -- see FluidTankSchemas' doc). "TankContent" as
             // a bare top-level field (e.g. create:creative_fluid_tank) needs the same reshape as each
             // element of a "Tanks" list (e.g. create:spout, create:item_drain).
             .Transform("TankContent", FluidTankSchemas.ReshapeTankContent)
+            .Transform("FluidContent", FluidTankSchemas.ReshapeTankContent) // same old Create shape (Amount/Variant/Capacity), different field name
             .Defer("Tank", "fluid content (Amount/Variant/Capacity) -- shape not yet confirmed against a real singular \"Tank\" reference; likely needs the same reshape as TankContent/Tanks once confirmed")
             .RecurseList("Tanks", FluidTankSchemas.TankEntry)
             .RecurseList("InputTanks", FluidTankSchemas.TankEntry)
@@ -131,9 +165,17 @@ public static class ChunkSchema
             .Defer("BogeyData", "train bogey cosmetic style -- BogeyStyle may be a data-driven registry ID")
             .Defer("Printer", "Create schematic printer state -- DeferredBlocks may carry block IDs, not yet reviewed")
             .Defer("BoundDimension", "dimension ID needs target-existence check")
+            .Defer("InteractionPoints", "list of compounds of unconfirmed shape (Create contraption-actor interaction points?) -- not yet reviewed for ID content")
+            .Defer("Welds", "list of strings of unconfirmed meaning (train/bogey coupling identifiers?) -- not yet reviewed, could be names/UUIDs or could be content references")
             .Defer("LootTable", "loot table ID needs target-existence check (a modded table may not exist on target)")
-            .Defer("SpawnData", "mob spawner's nested entity spec has its own ID needing a check (no EntitySchema yet)")
-            .Defer("SpawnPotentials", "mob spawner's weighted entity list -- same nested-entity-ID concern as SpawnData")
+            // Confirmed real via ConversionContext's item-hiding guard: a real mob-spawner SpawnData
+            // configures an equipped mob (HandItems/ArmorItems), not just a bare "id" -- the previous
+            // blanket Defer never looked inside far enough to notice. SpawnPotentials shares the same
+            // {entity: {...}} nested-entity shape (vanilla's weighted-entity-list format) but hasn't
+            // been confirmed populated with equipment in this world yet -- left deferred until real
+            // content proves otherwise, per this project's evidence-driven default.
+            .Recurse("SpawnData", SpawnDataEntry)
+            .Defer("SpawnPotentials", "mob spawner's weighted entity list -- same nested-entity-ID concern as SpawnData, not yet confirmed populated with equipment")
             .Defer("RecipesUsed", "furnace/smoker recipe tally -- dynamic map keyed by recipe ID; cosmetic (unlocked-recipe) risk only")
             .Defer("Bees", "beehive occupants carry nested entity data (EntityData) -- same concern as SpawnData")
             .Defer("sherds", "decorated pot shard IDs need target-existence check (data-driven since 1.20)")
@@ -155,6 +197,8 @@ public static class ChunkSchema
                 "Patterns", "CustomName", "front_text", "back_text",
                 // brewing stand
                 "BrewTime", "Fuel", "LootTableSeed",
+                // fuel-consuming captured block (e.g. a Storage entry riding a contraption) -- boolean flag, no IDs
+                "NoFuel",
                 // Create kinetics / fluid pipes -- numeric mechanism state, position references, no content IDs
                 "Owner", "EnableCT", "down", "west", "east", "south", "north", "up", "Speed",
                 "Network", "Source", "Size", "LastKnownPos", "Window", "Luminosity", "Boiler",
@@ -192,7 +236,10 @@ public static class ChunkSchema
                 "NeedWater", "EnginePower", "Direction", "EnginePos", "TotalUseTicks", "StartAngle",
                 "TargetAngle", "Signal", "UniqueId", "MeltingTime", "CachedWasUpsideDown", "Bezier",
                 "Pointer", "VanillaTag", "Air", "CapacityEnchantment", "Entity", "EffectTicks",
-                "PreferredSpoutput", "leech");
+                "PreferredSpoutput", "leech",
+                // more Create-ish numeric/boolean mechanism state and a lowercase "color"/direction
+                // string, found validating the full real (updated) world -- no content IDs
+                "MovementProgress", "TargetPointIndex", "Disabled", "color", "Facing");
 
         StructureStart
             .PassThrough("ChunkX", "ChunkZ", "references", "Processed")
@@ -209,9 +256,16 @@ public static class ChunkSchema
             .PassThrough(
                 "xPos", "yPos", "zPos", "InhabitedTime", "LastUpdate", "PostProcessing",
                 "Heightmaps", "block_ticks", "fluid_ticks", "isLightOn", "CarvingMasks",
-                "Railways_DataVersion", "DataVersion", "Status", "entities" /* always-empty stub, §6.3.1 */)
+                "Railways_DataVersion", "DataVersion", "Status")
             .RecurseList("sections", Section)
             .RecurseList("block_entities", BlockEntity)
-            .Recurse("structures", Structures);
+            .Recurse("structures", Structures)
+            // §6.3.1 documented this chunk-level "entities" key as "a benign leftover stub, always
+            // empty" (distinct from the real per-chunk entity list in the separate entities/ region
+            // files) and it was PassThrough'd on that assumption. ConversionContext's item-hiding guard
+            // found that assumption wrong at least once (a real HandItems entry nested inside it in
+            // world_sample) -- walk it with the same EntitySchema.Entity used for the real entities/
+            // files rather than trusting it's always empty.
+            .RecurseList("entities", EntitySchema.Entity);
     }
 }

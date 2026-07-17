@@ -24,10 +24,13 @@ public sealed class CompoundSchema
 
     public CompoundSchema(string name) => Name = name;
 
-    /// <summary>Known vanilla field(s) Phase 1 does not need to touch -- DFU (Phase 2) owns these.</summary>
+    /// <summary>Known vanilla field(s) Phase 1 does not need to touch -- DFU (Phase 2) owns these.
+    /// Still recursively checked for a hidden item stack (see
+    /// <see cref="ConversionContext.MarkHandledAndScan"/>) -- "DFU handles this" is a claim about the
+    /// field, not a guarantee nothing item-shaped could ever be nested inside it.</summary>
     public CompoundSchema PassThrough(params string[] keys)
     {
-        foreach (string k in keys) _handlers[k] = (_, _, c) => c.MarkHandled();
+        foreach (string k in keys) _handlers[k] = (v, p, c) => c.MarkHandledAndScan(v, p);
         return this;
     }
 

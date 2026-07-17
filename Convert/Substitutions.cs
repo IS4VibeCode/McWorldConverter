@@ -46,6 +46,24 @@ public static class Substitutions
         // User correction: "EasyNPC does have the wand, it is easy_npc_config_ui:easy_npc_wand in a
         // different mod." Plain namespace substitution, item-only (no block form).
         ["easy_npc:easy_npc_wand"] = "easy_npc_config_ui:easy_npc_wand",
+
+        // brewinandchewin's own 4.5.0 NeoForge port renamed this block+item (confirmed via lang-key
+        // diff: source 3.0.6 jar has "block.brewinandchewin.item_coaster", target 4.5.0 jar only has
+        // "block.brewinandchewin.coaster" -- brewinandchewin:tankard itself is unchanged). Applies to
+        // both the block palette entry and the item id (§6.5.28).
+        ["brewinandchewin:item_coaster"] = "brewinandchewin:coaster",
+
+        // villager-hats' NeoForge port (1.7.2+1.21) renamed the mod's own namespace from "villager-hats"
+        // (with a hyphen) to "villagerhats" (no hyphen) -- confirmed via each jar's own asset path
+        // (assets/villager-hats/... vs assets/villagerhats/...). All 7 item ids are otherwise unchanged.
+        // This fully explained a live-test report of "all Villager Hats hats are missing" (§6.5.28).
+        ["villager-hats:farmer_hat"] = "villagerhats:farmer_hat",
+        ["villager-hats:fletcher_hat"] = "villagerhats:fletcher_hat",
+        ["villager-hats:fisherman_hat"] = "villagerhats:fisherman_hat",
+        ["villager-hats:armorer_hat"] = "villagerhats:armorer_hat",
+        ["villager-hats:shepherd_hat"] = "villagerhats:shepherd_hat",
+        ["villager-hats:librarian_hat"] = "villagerhats:librarian_hat",
+        ["villager-hats:butcher_hat"] = "villagerhats:butcher_hat",
     };
 
     /// <summary>

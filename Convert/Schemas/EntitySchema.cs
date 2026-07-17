@@ -1,3 +1,4 @@
+using NoNBT;
 using NoNBT.Tags;
 
 namespace McWorldConverter.Convert.Schemas;
@@ -40,12 +41,12 @@ public static class EntitySchema
     /// trade offers). Confirmed via a real server test: DFU does not reliably convert <c>Count</c>
     /// (Byte, 1.20.1 shape) to <c>count</c> (Int, 1.21.1 shape) for these entity-embedded paths --
     /// Sniffer+ chest contents and AstikorCarts cargo both came back with every stack's count reset
-    /// to 1 on a live server, while the SAME rename evidently works fine for item stacks elsewhere
-    /// (region/block-entity containers, playerdata inventories), which the user has not reported this
-    /// problem for. So Phase 1 proactively performs just this one rename itself here, rather than
-    /// leaving it to DFU as usual. Confirmed real target shape directly (world_neoforge_sample, a
-    /// real astikorcartsredux:supply_cart's Items list): <c>{ count: Int, Slot: Byte, id: String }</c>
-    /// -- lowercase "count", nothing else renamed.
+    /// to 1 on a live server. So Phase 1 proactively performs just this one rename itself here, rather
+    /// than leaving it to DFU as usual (see <see cref="ItemComponentization.RenameCountToLowercaseInt"/>
+    /// for why <see cref="ItemSchemas.ItemStack"/> now does the exact same thing -- the "works fine for
+    /// block-entity containers" half of this comment turned out to be wrong). Confirmed real target
+    /// shape directly (world_neoforge_sample, a real astikorcartsredux:supply_cart's Items list):
+    /// <c>{ count: Int, Slot: Byte, id: String }</c> -- lowercase "count", nothing else renamed.
     /// </summary>
     public static readonly CompoundSchema EntityItemStack = new("EntityItemStack");
 
@@ -67,10 +68,12 @@ public static class EntitySchema
             .PassThrough("uses", "maxUses", "xp", "priceMultiplier", "rewardExp", "demand", "specialPrice", "ignoreDiscounts");
 
         EntityItemStack
-            .Transform("Count", RenameCountToLowercaseInt)
+            .Transform("Count", ItemComponentization.RenameCountToLowercaseInt)
             .PassThrough("Slot")
             .Substitute("id", Substitutions.BlockAndItemIds, "item ID needs target-existence check (§6.3, §4a)")
-            .Recurse("tag", ItemSchemas.ItemTag)
+            // Same Inmis/Scout container componentization as ItemSchemas.ItemStack -- see
+            // ItemComponentization's doc comment for why a plain Recurse isn't enough for these two.
+            .Transform("tag", ItemComponentization.DispatchItemTag)
             .Recurse("Stack", EntityItemStack)
             .Recurse("Item", EntityItemStack)
             .PassThrough("InDirection", "Angle", "Offset", "PrevPos", "PrevOffset", "InSegment", "Pos", "Locked");
@@ -86,7 +89,7 @@ public static class EntitySchema
             .RecurseListOrCompound("Recipes", TradeOffer, MerchantOfferList);
 
         Entity
-            .Substitute("id", Substitutions.EntityIds, "entity ID needs target-existence check (§6.3)")
+            .Transform("id", MigrateHumanoidToDopplerOrSubstitute)
             .PassThrough(
                 // position/motion/physics -- no content IDs
                 "Pos", "Motion", "Rotation", "AABB", "FallDistance", "OnGround", "Invulnerable",
@@ -131,7 +134,105 @@ public static class EntitySchema
                 // NeoForge's generic per-entity attachment container (target-side artifact --
                 // confirmed empty on the world_neoforge_sample reference cart; won't appear on
                 // source-side Quilt entities, kept for when the output is inspected/re-walked)
-                "NeoForgeData")
+                "NeoForgeData",
+                // scoreboard tags -- plain string labels, not content IDs
+                "Tags",
+                // falling_block entity kinematics/behavior flags (the carried block ID itself is
+                // "BlockState", recursed into ChunkSchema.BlockPaletteEntry below)
+                "FallHurtAmount", "FallHurtMax", "CancelDrop", "DropItem", "HurtEntities", "Time",
+                // rabbit
+                "MoreCarrotTicks", "RabbitType",
+                // generic silence flag
+                "Silent",
+                // bee
+                "HoneyCooldown", "MemorizedHome",
+                // minecart chest loot table -- LootTable itself is a content ID, deferred below
+                "LootTableSeed",
+                // llama caravan / turtle home&travel tracking -- coordinates + flags, no content IDs
+                "TravelPosX", "TravelPosY", "TravelPosZ", "HasEgg", "HomePosX", "HomePosY", "HomePosZ",
+                // TNT
+                "TNTFuse", "Fuse", "ignited", "ExplosionRadius", "ExplosionPower",
+                // fox
+                "Crouching", "Sleeping", "Trusted", "Trusting",
+                // horse/llama chest flag; breeding cause UUID (as int array)
+                "ChestedHorse", "LoveCause",
+                // husk/stray/zombie-villager conversion timers
+                "StrayConversionTime", "ConversionTime",
+                // armor stand pose/config
+                "Pose", "NoBasePlate", "DisabledSlots", "ShowArms", "Small", "Marker", "saveToItem",
+                // goat
+                "IsScreamingGoat", "HasRightHorn", "HasLeftHorn",
+                // shulker peek amount; generic attach face byte
+                "Peek", "AttachFace", "facing",
+                // witch/illusioner/warden-adjacent strength & spell state
+                "Strength", "SpellTicks",
+                // arrow/projectile flight & impact state (SoundEvent is a content ID, deferred below)
+                "HasBeenShot", "LeftOwner", "crit", "shake", "ShotFromCrossbow", "life", "damage",
+                "pickup", "PierceLevel", "inGround", "ShotAtAngle",
+                // bat
+                "BatFlags",
+                // experience orb value; generic bare numeric field seen elsewhere (see Count defer below)
+                "Value",
+                // player/villager sleeping position
+                "SleepingX", "SleepingY", "SleepingZ",
+                // bucketed-mob flag
+                "FromBucket",
+                // mob targeting UUID (as int array); slime/magma-cube/phantom size
+                "AngryAt", "Target", "Size",
+                // generic physics tracking
+                "wasOnGround",
+                // raid/illager state
+                "Patrolling", "CanJoinRaid", "PatrolLeader", "Wave", "RaidId",
+                // trident impact flag
+                "DealtDamage",
+                // warden darkness effect
+                "DarkTicksRemaining",
+                // Nyf's Spiders wall/ceiling attachment tracking -- config data, no content IDs
+                "nyfsspiders.AttachmentNormalX", "nyfsspiders.AttachmentNormalY", "nyfsspiders.AttachmentNormalZ",
+                "nyfsspiders.AttachedTicks",
+                // item/mob despawn delay
+                "DespawnDelay",
+                // warden anger tracking (list of suspect UUIDs, not content IDs)
+                "anger",
+                // fishing hook
+                "TreasurePosX", "TreasurePosY", "TreasurePosZ", "Moistness", "GotFish",
+                // Create-ish boss/attack tick bookkeeping (mod/origin not confirmed, plain numeric state)
+                "StunTick", "AttackTick", "RoarTick",
+                // skeleton horse trap
+                "SkeletonTrapTime", "SkeletonTrap",
+                // snow golem pumpkin flag
+                "Pumpkin",
+                // secondary position ints of unconfirmed origin -- plain coordinates, no content IDs
+                "AZ", "AY", "AX",
+                // trajectory/force deltas (Create cannon or similar -- plain numeric vectors)
+                "TYD", "TXD", "TZD", "power",
+                // climbing/movement step counter; direction enum
+                "Steps", "Dir",
+                // pufferfish puff state
+                "PuffState",
+                // firework/particle lifetime; damage amount
+                "LifeTime", "Life", "Damage",
+                // Create vehicle wheel rotation state (cosmetic, numeric only)
+                "WheelState", "CannonRider",
+                // knockback/hurt direction enum
+                "HurtDir",
+                // vanilla display entity (ItemDisplay/BlockDisplay/TextDisplay) transform/render config
+                "transformation", "height", "width", "interpolation_duration", "shadow_strength",
+                "shadow_radius", "view_range", "glow_color_override", "item_display", "billboard",
+                // animation tick bookkeeping (armor stand / display entities)
+                "LastPoseTick",
+                // generic enabled flag; vanilla powder-snow freezing
+                "Enabled", "TicksFrozen",
+                // leash hitch / wander-target position compounds -- coordinates, no content IDs
+                "Leash", "WanderTarget",
+                // minecart furnace fuel level and push force
+                "Fuel", "PushZ", "PushX",
+                // Create contraption seat/passenger tracking -- numeric/boolean state, no content IDs
+                // (appear on Passengers, which recurses back into this same Entity schema)
+                "UpdatesOwnRotation", "Placed", "Pitch", "Yaw", "InitialOrientation", "CachedMotion",
+                // train carriage entity (create:carriage_contraption, reached via CreateTracksSchema's
+                // Trains[].Carriages[].Entity) -- index into the train's carriage list, train's own ID
+                "CarriageIndex", "TrainId")
             .Defer("Brain", "mob brain memories -- observed carrying sniffer_explored_positions " +
                             "(dimension + block pos refs, not a content ID), but not reviewed for every mob's memory shape")
             .Defer("Gossips", "villager reputation records; observed empty in every sample so far, shape not confirmed with real content")
@@ -158,25 +259,47 @@ public static class EntitySchema
             .RecurseList("Items", EntityItemStack) // sniffer chest inventory, cart cargo, chest minecart/boat, etc.
             .RecurseList("Inventory", EntityItemStack) // horse/llama/villager chest inventory
             .Recurse("Item", EntityItemStack) // single-stack entities: dropped minecraft:item, item frames
+            .Recurse("item", EntityItemStack) // lowercase variant, same as ItemSchemas.ItemStack's own lowercase tolerance
+            .Recurse("SaddleItem", EntityItemStack) // pig/strider saddle
+            .Recurse("DecorItem", EntityItemStack) // decorated-pot / hanging decoration item
+            .Recurse("ArmorItem", EntityItemStack) // wither-skeleton-style single armor piece
+            .Recurse("Banner", EntityItemStack) // captured banner carried by an illager/raid captain
+            .Recurse("Trident", EntityItemStack) // thrown trident's own item stack
+            .Recurse("FireworksItem", EntityItemStack) // firework rocket entity's own item stack
+            .Recurse("BlockState", ChunkSchema.BlockPaletteEntry) // falling_block's carried block reference
+            .Recurse("carriedBlockState", ChunkSchema.BlockPaletteEntry) // enderman-style carried block reference
+            .Recurse("inBlockState", ChunkSchema.BlockPaletteEntry) // arrow stuck-in-block reference
             .RecurseList("ActiveEffects", ItemSchemas.MobEffectEntry) // same shape as CustomPotionEffects, just entity-level
+            .RecurseList("CustomPotionEffects", ItemSchemas.MobEffectEntry) // same MobEffectEntry shape, on non-player entities (e.g. tipped arrow/area effect cloud)
             .RecurseList("Passengers", Entity) // a rider is a full nested entity (self-recursive, depth-bounded by real nesting)
             // AstikorCarts/NiftyCarts cart cosmetic wood choice -- data-driven since custom wood types exist
             .Defer("WoodType", "wood species reference; data-driven since custom wood types can add new variants (same concern as ChunkSchema.SignFace)")
             .Defer("Type", "boat wood species reference; same data-driven concern as WoodType")
-            .Defer("Contraption",
-                "Create's moving-contraption snapshot on the actual contraption entity (not just an " +
-                "item referencing one, see ItemSchemas.ItemTag's Contraption doc) -- this is the more " +
-                "common real occurrence CLAUDE.md §4a warns about: 'a moving contraption entity " +
-                "serialises a full snapshot of blocks, block entities and their contained items into " +
-                "its own NBT'. Confirmed keys: Type, DisabledActors, FluidStorage, SubContraptions, " +
-                "CapturedMultiblocks, Blocks, Stalled, Superglue. Needs a dedicated schema, not a " +
-                "blanket defer, once we get to Create's contraption format.")
+            .Defer("TerraformBoat", "terraform-boat-API wood species reference (e.g. \"aurorasdeco:azalea\") -- same data-driven concern as WoodType/Type")
+            .Defer("SourceItem", "namespaced item ID reference (e.g. a leash/chain decoration's material) needs target-existence check")
+            .Defer("SoundEvent", "sound event ID needs target-existence check, same concern as ChunkSchema's note_block_sound")
+            .Defer("LootTable", "loot table ID needs target-existence check (a modded table may not exist on target)")
+            .Defer("Chains", "list of compounds of unconfirmed shape (possibly chain/coupling links) -- not yet reviewed for ID content")
+            .Defer("Count", "bare numeric field with no adjacent \"id\"/\"tag\" observed at the same depth, unlike a real item stack -- likely a mod's own counter, but not confirmed safe; flagged rather than assumed")
+            .Defer("HiddenGene", "genetics-mod trait value (e.g. \"weak\") -- mod/origin not researched, not confirmed to be a data-driven registry id or a plain enum")
+            .Defer("MainGene", "same genetics-mod concern as HiddenGene")
+            .Recurse("Contraption", ContraptionSchema.Contraption)
             .Defer("Controller", "empty in every sample so far (Compound[0]); likely a position/entity reference once populated, not reviewed")
             .Defer("listener", "sculk-sensor-like listener state -- \"selector\" may reference a game event id, not reviewed")
             .Defer("interactionMemories", "dynamic map keyed by an item id (\"minecraft:air\" observed) -- origin/purpose not confirmed")
             .Defer("job", "custom villager-like job enum (\"SPY\" observed) -- origin/purpose not confirmed, treat as data-driven until proven otherwise")
-            .Defer("frequencies", "boolean movement-input flags of unconfirmed origin -- not reviewed for content-ID risk")
-            .Defer("ScaleData", "compound shaped like a position (Y/Z/X) despite the name suggesting Pehkui scale data -- origin not confirmed, do not assume")
+            // Confirmed real via ConversionContext's item-hiding guard: a direction-keyed
+            // (jump/forward/sneak/left/right/backward) redstone-link-style entity, each direction
+            // holding two real linked item stacks -- not "boolean flags" as originally guessed, and not
+            // related to Contraption.Actor at all despite living in the same schema file. Reuses
+            // ContraptionSchema.FrequencyEntry since it's the identical shape.
+            .RecurseMap("frequencies", ContraptionSchema.FrequencyEntry)
+            // Confirmed via direct comparison against world_neoforge_sample (a real EasyNPC 6.x NPC the
+            // user deliberately scaled non-uniformly to test this): the old sibling "ScaleData" compound
+            // ({X,Y,Z}) is gone on target -- per-axis scale now lives at ModelData.Root.Scale, a
+            // [X,Y,Z] float list. Left unmigrated, ScaleData is simply unrecognized on target and the
+            // NPC silently reverts to its default (1,1,1) scale -- the user's reported symptom.
+            .Transform("ScaleData", MigrateScaleDataIntoModelData)
             .Defer("ForgeData", "legacy Forge compatibility data present in a Quilt world (unexpected -- needs research on origin/necessity, same concern as PlayerDataSchema's ForgeData)")
             // EasyNPC fields -- explicitly deferred per the user's own decision (CLAUDE.md §8: "As
             // for EasyNPC, let's ignore this for now"). Grouped here rather than researched in depth.
@@ -184,7 +307,10 @@ public static class EntitySchema
             .Defer("Navigation", "EasyNPC navigation state -- deferred, EasyNPC handling postponed per user decision")
             .Defer("ObjectiveData", "EasyNPC scoreboard-objective config -- deferred, EasyNPC handling postponed per user decision")
             .Defer("DisplayAttributeSet", "EasyNPC display config -- deferred, EasyNPC handling postponed per user decision")
-            .Defer("ModelData", "EasyNPC model/pose config -- deferred, EasyNPC handling postponed per user decision")
+            // Still deferred/passed-through as-is beyond the Root.Scale key MigrateScaleDataIntoModelData
+            // injects (Pose, DefaultPose, Rotation, Position, Visible, SmartAnimations) -- EasyNPC's
+            // broader pose/rotation/custom-model system is still out of scope per the user's own decision.
+            .Defer("ModelData", "EasyNPC model/pose config -- deferred beyond Root.Scale (see MigrateScaleDataIntoModelData), EasyNPC handling postponed per user decision")
             .Defer("ActionData", "EasyNPC action config -- deferred, EasyNPC handling postponed per user decision")
             .Defer("RenderData", "EasyNPC render config (EntityType may be a nested entity type reference) -- deferred, EasyNPC handling postponed per user decision")
             .Defer("DialogData", "EasyNPC dialog config -- deferred, EasyNPC handling postponed per user decision")
@@ -196,13 +322,80 @@ public static class EntitySchema
             .PassThrough("EasyNPCVersion", "Owner", "CustomName"); // Owner: plain UUID ref, no content id; CustomName: cosmetic display text (may be a JSON text component, not a content ID)
     }
 
-    /// <summary>See <see cref="EntityItemStack"/>'s doc comment for why this rename is needed here
-    /// but not on <see cref="ItemSchemas.ItemStack"/>.</summary>
-    private static void RenameCountToLowercaseInt(CompoundTag parent, string key, string path, ConversionContext ctx)
+
+    /// <summary>EasyNPC 5.x's sibling "ScaleData" {X,Y,Z} compound needs relocating into
+    /// "ModelData".Root.Scale (a [X,Y,Z] float list) for EasyNPC 6.x -- see the call site's comment
+    /// for how this was confirmed. Requires ModelData to already be present on the same entity (true
+    /// for every real EasyNPC sample seen); reports Unknown rather than inventing one from nothing if
+    /// that's ever not the case, per this project's fail-closed default.</summary>
+    private static void MigrateScaleDataIntoModelData(CompoundTag parent, string key, string path, ConversionContext ctx)
     {
-        if (parent[key] is not ByteTag old) { ctx.ReportUnknown(path, parent[key]); return; }
+        if (parent[key] is not CompoundTag scaleData ||
+            scaleData.Get<FloatTag>("X") is not { } x ||
+            scaleData.Get<FloatTag>("Y") is not { } y ||
+            scaleData.Get<FloatTag>("Z") is not { } z ||
+            parent.Get<CompoundTag>("ModelData") is not { } modelData)
+        {
+            ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        if (modelData.Get<CompoundTag>("Root") is not { } root)
+        {
+            root = new CompoundTag("Root");
+            modelData["Root"] = root;
+        }
+
+        root["Scale"] = new ListTag(null, NbtTagType.Float)
+        {
+            new FloatTag(null, x.Value), new FloatTag(null, y.Value), new FloatTag(null, z.Value)
+        };
         parent.Remove(key);
-        parent["count"] = new IntTag(null, old.Value);
-        ctx.ReportSubstituted(path, "Count (Byte, 1.20.1 shape)", "count (Int, 1.21.1 shape)");
+        ctx.ReportSubstituted(path, "ScaleData {X,Y,Z} (EasyNPC 5.x sibling field)", "ModelData.Root.Scale [X,Y,Z] (EasyNPC 6.x)");
+    }
+
+    /// <summary>A humanoid EasyNPC entity disguised via the 5.x "custom model" hack (<c>RenderData:
+    /// {Type: "CUSTOM_ENTITY", EntityType: "..."}</c>) needs to become a real <c>easy_npc:doppler</c>
+    /// entity on 6.x -- confirmed against a real <c>world_neoforge_sample</c> doppler the user
+    /// configured with a stray disguise specifically to test this: <c>RenderData</c> is byte-identical
+    /// in shape between humanoid and doppler (same <c>Type</c>/<c>EntityType</c> fields, no rename
+    /// needed), but the entity's own <c>id</c> changes and a new <c>"VariantType": "DOPPLER"</c> field
+    /// is required (present on every real doppler observed, absent on humanoid). Falls back to the
+    /// ordinary entity-id existence substitution for every other entity, including humanoid entities
+    /// with no custom render -- those stay out of scope per the user's own "ignore EasyNPC for now"
+    /// decision (CLAUDE.md §8).
+    /// <para/>
+    /// Deliberately narrow: does not attempt to reshape the doppler's other real field renames also
+    /// observed in the same reference (<c>Attributes</c> -> lowercase <c>attributes</c>/<c>id</c>/
+    /// <c>base</c>/<c>modifiers</c>, with <c>AttributeModifier.Operation</c> int -> string and a
+    /// per-modifier <c>UUID</c> -> stable string id; <c>DisplayAttributeSet</c> -> <c>DisplayAttribute</c>
+    /// with <c>Boolean</c> -> <c>Bool</c>; <c>ActiveEffects</c> -> <c>active_effects</c>) -- those stay
+    /// exactly as blanket-deferred as before. Not confirmed whether the mod's own entity loader
+    /// tolerates the old field names gracefully (defaulting cosmetics/stats to sensible values) or
+    /// needs them migrated too for a clean load -- the model itself (the reported problem) is what this
+    /// fixes; check the next real server load for whether the rest matters.</summary>
+    private static void MigrateHumanoidToDopplerOrSubstitute(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is StringTag { Value: "easy_npc:humanoid" } &&
+            parent.Get<CompoundTag>("RenderData") is { } renderData &&
+            renderData.Get<StringTag>("Type")?.Value == "CUSTOM_ENTITY" &&
+            renderData.Get<StringTag>("EntityType") is not null)
+        {
+            parent["id"] = new StringTag(null, "easy_npc:doppler");
+            parent["VariantType"] = new StringTag(null, "DOPPLER");
+            ctx.ReportSubstituted(path, "easy_npc:humanoid (5.x custom-render hack)", "easy_npc:doppler (6.x)");
+            return;
+        }
+
+        NbtTag value = parent[key];
+        if (value is StringTag st && Substitutions.EntityIds.TryGetValue(st.Value, out string? replacement))
+        {
+            parent[key] = new StringTag(key, replacement);
+            ctx.ReportSubstituted(path, st.Value, replacement);
+        }
+        else
+        {
+            ctx.Defer(path, value, "entity ID needs target-existence check (§6.3)");
+        }
     }
 }
