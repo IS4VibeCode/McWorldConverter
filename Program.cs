@@ -62,6 +62,25 @@ switch (mode)
             return 1;
         }
         return RunFindBlockEntity(args[1], args[2], args.Length > 3 ? int.Parse(args[3]) : 5);
+    case "dump-blocks":
+        if (args.Length < 8)
+        {
+            Console.Error.WriteLine("Usage: McWorldConverter dump-blocks <path-to-world> <x1> <y1> <z1> <x2> <y2> <z2> [dimension-substring]");
+            return 1;
+        }
+        return RunDumpBlocks(args[1],
+            int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]),
+            int.Parse(args[5]), int.Parse(args[6]), int.Parse(args[7]),
+            args.Length > 8 ? args[8] : null);
+    case "dump-chunk-sections":
+        if (args.Length < 4)
+        {
+            Console.Error.WriteLine("Usage: McWorldConverter dump-chunk-sections <path-to-world> <chunkX> <chunkZ> [minSectionY] [maxSectionY]");
+            return 1;
+        }
+        return RunDumpChunkSections(args[1], int.Parse(args[2]), int.Parse(args[3]),
+            args.Length > 4 ? int.Parse(args[4]) : int.MinValue,
+            args.Length > 5 ? int.Parse(args[5]) : int.MaxValue);
     default:
         Console.Error.WriteLine($"Unknown mode '{mode}'. Expected 'scan', 'convert', 'run', 'find-entity', or 'find-item'.");
         return 1;
@@ -346,6 +365,180 @@ int RunFindBlockEntity(string world, string idSubstring, int max)
     }
 
     Console.WriteLine($"Found {found} matching block entities (max {max}).");
+    return 0;
+}
+
+/// <summary>
+/// Decodes and prints the real block (palette name + properties) at every non-air position inside a
+/// world-space bounding box, straight from a chunk's packed "block_states.data" -- something no other
+/// command does (the scanner/schemas only ever handle the block *palette* as a histogram/ID-rewrite
+/// target, never resolve "what block is physically at this specific x,y,z"). Built to investigate a
+/// real report: a Create curved track disappearing after conversion despite the train still running on
+/// it (i.e. the logical create_tracks.dat graph survives; only the placed track blocks themselves are
+/// suspect). Uses the standard post-1.16 "no padding" packed long array format (confirmed via CLAUDE.md
+/// §6.1's own ByteTag sign gotcha discipline: section "Y" is read as a signed sbyte here too).
+/// </summary>
+int RunDumpBlocks(string world, int x1, int y1, int z1, int x2, int y2, int z2, string? dimensionSubstring)
+{
+    int minX = Math.Min(x1, x2), maxX = Math.Max(x1, x2);
+    int minY = Math.Min(y1, y2), maxY = Math.Max(y1, y2);
+    int minZ = Math.Min(z1, z2), maxZ = Math.Max(z1, z2);
+
+    int minChunkX = minX >> 4, maxChunkX = maxX >> 4;
+    int minChunkZ = minZ >> 4, maxChunkZ = maxZ >> 4;
+
+    string worldFull = Path.GetFullPath(world.TrimEnd('/', '\\'));
+    foreach (string dimensionRoot in ConversionRunner.DiscoverDimensionRoots(world))
+    {
+        string dimLabel = Path.GetFullPath(dimensionRoot.TrimEnd('/', '\\')) == worldFull
+            ? "overworld" : Path.GetFileName(dimensionRoot.TrimEnd('/', '\\'));
+
+        if (dimensionSubstring is not null && !dimLabel.Contains(dimensionSubstring, StringComparison.OrdinalIgnoreCase))
+            continue;
+
+        string regionDir = Path.Combine(dimensionRoot, "region");
+        if (!Directory.Exists(regionDir)) continue;
+
+        foreach (string regionFile in Directory.GetFiles(regionDir, "r.*.*.mca"))
+        {
+            using var region = new RegionFile(regionFile);
+            foreach ((int localX, int localZ) in region.EnumeratePresentChunks())
+            {
+                int chunkX = region.RegionX * 32 + localX;
+                int chunkZ = region.RegionZ * 32 + localZ;
+                if (chunkX < minChunkX || chunkX > maxChunkX || chunkZ < minChunkZ || chunkZ > maxChunkZ) continue;
+
+                CompoundTag chunk = region.ReadChunk(localX, localZ);
+                if (chunk.Get<ListTag>("sections") is not { } sections) continue;
+
+                foreach (CompoundTag section in sections.OfType<CompoundTag>())
+                {
+                    if (section.Get<ByteTag>("Y") is not { } yTag) continue;
+                    int sectionBaseY = unchecked((sbyte)yTag.Value) * 16;
+                    if (sectionBaseY + 15 < minY || sectionBaseY > maxY) continue;
+
+                    if (section.Get<CompoundTag>("block_states") is not { } blockStates) continue;
+                    if (blockStates.Get<ListTag>("palette") is not { } palette) continue;
+
+                    var names = new (string Name, string? Properties)[palette.Count];
+                    int pi = 0;
+                    foreach (CompoundTag entry in palette.OfType<CompoundTag>())
+                    {
+                        string name = entry.Get<StringTag>("Name")?.Value ?? "?";
+                        string? props = null;
+                        if (entry.Get<CompoundTag>("Properties") is { } p && p.Count > 0)
+                        {
+                            var parts = new List<string>();
+                            foreach ((string pk, NbtTag pv) in p) parts.Add($"{pk}={(pv as StringTag)?.Value}");
+                            props = string.Join(",", parts);
+                        }
+                        names[pi++] = (name, props);
+                    }
+
+                    long[]? data = blockStates.Get<LongArrayTag>("data")?.Value;
+                    int bits = Math.Max(4, (int)Math.Ceiling(Math.Log2(Math.Max(1, palette.Count))));
+                    int blocksPerLong = 64 / bits;
+                    long mask = (1L << bits) - 1;
+
+                    for (int y = 0; y < 16; y++)
+                    {
+                        int wy = sectionBaseY + y;
+                        if (wy < minY || wy > maxY) continue;
+                        for (int z = 0; z < 16; z++)
+                        {
+                            int wz = chunkZ * 16 + z;
+                            if (wz < minZ || wz > maxZ) continue;
+                            for (int x = 0; x < 16; x++)
+                            {
+                                int wx = chunkX * 16 + x;
+                                if (wx < minX || wx > maxX) continue;
+
+                                int paletteIndex;
+                                if (data is null)
+                                {
+                                    paletteIndex = 0; // uniform section: single-entry palette, no data array at all
+                                }
+                                else
+                                {
+                                    int i = (y * 16 + z) * 16 + x;
+                                    int longIndex = i / blocksPerLong;
+                                    int bitOffset = (i % blocksPerLong) * bits;
+                                    if (longIndex >= data.Length) continue;
+                                    paletteIndex = (int)((data[longIndex] >> bitOffset) & mask);
+                                }
+
+                                if (paletteIndex < 0 || paletteIndex >= names.Length) continue;
+                                (string name, string? props) = names[paletteIndex];
+                                if (name == "minecraft:air") continue;
+                                Console.WriteLine($"[{dimLabel,10}] ({wx,5},{wy,3},{wz,5})  idx={paletteIndex,2}  {name}" + (props is null ? "" : $"  [{props}]"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+/// <summary>
+/// Prints the raw palette (in list order, with index) and packed "data" array length/bit-width for a
+/// single chunk's sections, without decoding individual positions -- built alongside
+/// <see cref="RunDumpBlocks"/> to check whether a chunk's block palette itself changed shape (size,
+/// order) between a source world and its converted output, which would silently invalidate every
+/// position's packed index even though "data" itself is passed through byte-for-byte (see
+/// ChunkSchema.BlockStates' own doc comment: "repacking ... is separate from key recognition" -- this
+/// command exists to check whether that assumption (palette never changes shape) actually holds).
+/// </summary>
+int RunDumpChunkSections(string world, int chunkX, int chunkZ, int minSectionY, int maxSectionY)
+{
+    int regionX = chunkX >> 5, regionZ = chunkZ >> 5;
+    int localX = chunkX - regionX * 32, localZ = chunkZ - regionZ * 32;
+
+    foreach (string dimensionRoot in ConversionRunner.DiscoverDimensionRoots(world))
+    {
+        string regionFile = Path.Combine(dimensionRoot, "region", $"r.{regionX}.{regionZ}.mca");
+        if (!File.Exists(regionFile)) continue;
+
+        using var region = new RegionFile(regionFile);
+        if (!region.HasChunk(localX, localZ)) continue;
+
+        Console.WriteLine($"== {Path.GetFileName(dimensionRoot.TrimEnd('/', '\\'))} chunk ({chunkX},{chunkZ}) in {Path.GetFileName(regionFile)}[{localX},{localZ}] ==");
+        CompoundTag chunk = region.ReadChunk(localX, localZ);
+        if (chunk.Get<ListTag>("sections") is not { } sections) continue;
+
+        foreach (CompoundTag section in sections.OfType<CompoundTag>())
+        {
+            if (section.Get<ByteTag>("Y") is not { } yTag) continue;
+            int sectionY = unchecked((sbyte)yTag.Value);
+            if (sectionY < minSectionY || sectionY > maxSectionY) continue;
+
+            if (section.Get<CompoundTag>("block_states") is not { } blockStates) continue;
+            if (blockStates.Get<ListTag>("palette") is not { } palette) continue;
+
+            long[]? data = blockStates.Get<LongArrayTag>("data")?.Value;
+            int bits = Math.Max(4, (int)Math.Ceiling(Math.Log2(Math.Max(1, palette.Count))));
+            Console.WriteLine($"-- section Y={sectionY} (blocks y={sectionY * 16}..{sectionY * 16 + 15}): palette.Count={palette.Count}, bits={bits}, data.Length={data?.Length.ToString() ?? "null (uniform)"}");
+            if (data is not null) Console.WriteLine("     data=" + string.Join(",", data));
+            int idx = 0;
+            foreach (CompoundTag entry in palette.OfType<CompoundTag>())
+            {
+                string name = entry.Get<StringTag>("Name")?.Value ?? "?";
+                string? props = null;
+                if (entry.Get<CompoundTag>("Properties") is { } p && p.Count > 0)
+                {
+                    var parts = new List<string>();
+                    foreach ((string pk, NbtTag pv) in p) parts.Add($"{pk}={(pv as StringTag)?.Value}");
+                    props = string.Join(",", parts);
+                }
+                Console.WriteLine($"     [{idx}] {name}" + (props is null ? "" : $"  [{props}]"));
+                idx++;
+            }
+        }
+        Console.WriteLine();
+    }
+
     return 0;
 }
 
