@@ -152,7 +152,74 @@ public static class ItemComponentization
             return true;
         }
 
+        // Create's minecart-contraption items -- the whole "how do we place a moving structure back
+        // down from an item" mechanic breaks entirely if this doesn't move: the target's
+        // MinecartContraptionItem reads its blueprint exclusively from the
+        // "create:minecart_contraption_data" component (confirmed via bytecode: a raw
+        // DataComponentType<CompoundTag>, registered under the string id "minecart_contraption_data"),
+        // never falls back to "tag", so leaving Contraption in old-shape tag silently degrades placement
+        // to a bare vanilla minecart -- exactly the user's report ("placing it just places a minecart").
+        if (ContraptionItemIds.Contains(id) && tag.Get<CompoundTag>("Contraption") is { } contraption)
+        {
+            ComponentizeMinecartContraption(target, tag, contraption, path, ctx);
+            return true;
+        }
+
         return false;
+    }
+
+    /// <summary>All three real Create items confirmed (via AllItems' own registration strings) to carry
+    /// a MinecartContraptionItem-shaped "Contraption" blueprint.</summary>
+    private static readonly HashSet<string> ContraptionItemIds = new()
+    {
+        "create:minecart_contraption", "create:furnace_minecart_contraption", "create:chest_minecart_contraption",
+    };
+
+    /// <summary>
+    /// The contraption's own contents (Blocks/Actors/Storage/etc.) are already fully validated by
+    /// <see cref="ContraptionSchema.Contraption"/> wherever this shape occurs (a normal entity, a train
+    /// carriage, an item in someone's inventory) -- this only needs to move the whole compound from
+    /// <c>tag.Contraption</c> to <c>components["create:minecart_contraption_data"]</c>, the same
+    /// relocate-not-reshape move already confirmed real for this exact field (a normal entity's own
+    /// Contraption doesn't need this, since entities don't have "components" at all -- only the item form
+    /// does). No internal restructuring is applied here: the component's own value is a raw NBT compound
+    /// (confirmed via bytecode -- DataComponentType&lt;CompoundTag&gt;, not a structured record), so
+    /// whatever ContraptionSchema already normalizes (block/item ids, Count→count, etc.) carries straight
+    /// across unchanged.
+    /// <para/>
+    /// <b>Real bug found via live testing, in two rounds</b>: an enchanted book captured inside a
+    /// minecart contraption's chest lost its enchantment after conversion, even though the contraption
+    /// itself now placed correctly. Root cause: a captured item's own "tag" was left in 1.20.1 shape,
+    /// trusting DFU the same way ordinary chunk block-entity items always have -- correctly, for THOSE,
+    /// since they stay reachable by DFU. But once the whole Contraption moves into "components" here,
+    /// NOTHING inside it is ever touched by DFU again -- exactly the same "Phase 3: sits at a path DFU
+    /// has never seen" problem already solved for Inmis/Scout containers, just discovered one level
+    /// deeper. The user's *second* live test then found the identical loss inside a `create:contraption`
+    /// ENTITY placed directly in the world (not an item at all) -- confirming DFU doesn't reliably reach
+    /// this deep into entity-embedded data either. Because of that second finding, the actual item
+    /// componentization now lives in <see cref="ContraptionSchema.ApplyFully"/>, shared by every context
+    /// a Contraption is reached from (entity, item, nested-in-item), not just this one -- this call site
+    /// just needs the ordinary walk-and-componentize before relocating the result into the component.
+    /// </summary>
+    private static void ComponentizeMinecartContraption(CompoundTag parent, CompoundTag tag, CompoundTag contraption, string path, ConversionContext ctx)
+    {
+        ContraptionSchema.ApplyFully(contraption, $"{path}/Contraption", ctx);
+
+        var components = new CompoundTag(null) { ["create:minecart_contraption_data"] = contraption };
+
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k == "Contraption") continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.Contraption (1.20.1 shape)", "components[\"create:minecart_contraption_data\"] (1.21.1 shape)");
     }
 
     /// <summary>
@@ -452,6 +519,22 @@ public static class ItemComponentization
 
         if (TryComponentizeSpecialCase(id, tag, result, path, ctx)) return result;
 
+        ConvertTagFieldsToComponents(tag, result, path, ctx);
+        return result;
+    }
+
+    /// <summary>
+    /// The field-by-field conversion shared by <see cref="ComponentizeNestedItemStack"/> (a raw,
+    /// not-yet-schema-walked item, e.g. inside an Inmis backpack) and
+    /// <see cref="ComponentizeAlreadyMigratedItemTag"/> (an item the ordinary <see
+    /// cref="ItemSchemas.ItemStack"/> walk has already partially processed -- id substituted, Count
+    /// already renamed to count -- but whose "tag" was left untouched because it fell through to the
+    /// ordinary <see cref="ItemSchemas.ItemTag"/> path, which only validates and trusts DFU). Writes
+    /// straight into <paramref name="result"/>'s own "components" key; everything not recognized sweeps
+    /// into <c>minecraft:custom_data</c> rather than being dropped.
+    /// </summary>
+    private static void ConvertTagFieldsToComponents(CompoundTag tag, CompoundTag result, string path, ConversionContext ctx)
+    {
         var components = new CompoundTag(null);
         var leftover = new CompoundTag(null);
         foreach ((string key, NbtTag value) in tag)
@@ -498,6 +581,57 @@ public static class ItemComponentization
         if (components.Count > 0) result["components"] = components;
 
         ctx.ReportSubstituted(path, "tag (1.20.1 shape)", "components (1.21.1 shape, best-effort field mapping)");
-        return result;
+    }
+
+    /// <summary>
+    /// Componentizes an item stack that the ordinary schema walk has ALREADY partially processed
+    /// (id substituted via <see cref="ItemSchemas.ItemStack"/>'s own Substitute, Count already renamed to
+    /// count) but whose "tag" was left in 1.20.1 shape because the item didn't match any of
+    /// <see cref="TryComponentizeSpecialCase"/>'s known container ids -- the ordinary, correct behavior
+    /// for an item that will end up somewhere DFU can still reach. Used by
+    /// <see cref="ComponentizeNestedItemsRecursively"/> for items found anywhere inside a subtree that's
+    /// about to move into a real component (e.g. Create's <c>create:minecart_contraption_data</c>) where
+    /// NOTHING will ever be DFU-upgraded again, so "tag" must already be modern-shaped like Inmis/Scout
+    /// contents already are.
+    /// </summary>
+    private static void ComponentizeAlreadyMigratedItemTag(CompoundTag itemStack, string path, ConversionContext ctx)
+    {
+        string id = itemStack.Get<StringTag>("id")?.Value ?? "minecraft:air";
+        if (itemStack.Get<CompoundTag>("tag") is not { } tag) return;
+
+        if (TryComponentizeSpecialCase(id, tag, itemStack, path, ctx)) return;
+
+        ConvertTagFieldsToComponents(tag, itemStack, path, ctx);
+        itemStack.Remove("tag");
+    }
+
+    /// <summary>
+    /// Recursively finds every item-stack-shaped compound in an already-schema-walked subtree (matched
+    /// structurally by "id" + already-renamed "count" + a still-present "tag" -- see
+    /// <see cref="ComponentizeAlreadyMigratedItemTag"/>'s own doc comment for why this specific
+    /// combination means "needs componentizing now") and converts each one in place. Deliberately keeps
+    /// recursing after a match, same discipline as <see cref="ConversionContext"/>'s own hidden-item
+    /// scan -- a componentized item's own leftover/custom_data could still hide another nested item
+    /// (e.g. a captured chest inside a captured chest).
+    /// </summary>
+    public static void ComponentizeNestedItemsRecursively(NbtTag node, string path, ConversionContext ctx)
+    {
+        switch (node)
+        {
+            case CompoundTag compound:
+                if (compound.Get<StringTag>("id") is not null && compound.Get<IntTag>("count") is not null && compound.ContainsKey("tag"))
+                    ComponentizeAlreadyMigratedItemTag(compound, path, ctx);
+
+                foreach ((string key, NbtTag value) in compound)
+                    ComponentizeNestedItemsRecursively(value, $"{path}/{key}", ctx);
+                break;
+
+            case ListTag list:
+            {
+                var i = 0;
+                foreach (NbtTag element in list) { ComponentizeNestedItemsRecursively(element, $"{path}[{i}]", ctx); i++; }
+                break;
+            }
+        }
     }
 }

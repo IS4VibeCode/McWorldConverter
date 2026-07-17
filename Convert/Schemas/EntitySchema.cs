@@ -284,7 +284,7 @@ public static class EntitySchema
             .Defer("Count", "bare numeric field with no adjacent \"id\"/\"tag\" observed at the same depth, unlike a real item stack -- likely a mod's own counter, but not confirmed safe; flagged rather than assumed")
             .Defer("HiddenGene", "genetics-mod trait value (e.g. \"weak\") -- mod/origin not researched, not confirmed to be a data-driven registry id or a plain enum")
             .Defer("MainGene", "same genetics-mod concern as HiddenGene")
-            .Recurse("Contraption", ContraptionSchema.Contraption)
+            .Transform("Contraption", ContraptionSchema.DispatchContraptionField)
             .Defer("Controller", "empty in every sample so far (Compound[0]); likely a position/entity reference once populated, not reviewed")
             .Defer("listener", "sculk-sensor-like listener state -- \"selector\" may reference a game event id, not reviewed")
             .Defer("interactionMemories", "dynamic map keyed by an item id (\"minecraft:air\" observed) -- origin/purpose not confirmed")

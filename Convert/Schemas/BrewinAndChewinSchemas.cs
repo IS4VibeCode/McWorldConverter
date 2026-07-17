@@ -44,6 +44,7 @@ namespace McWorldConverter.Convert.Schemas;
 public static class BrewinAndChewinSchemas
 {
     private const string KegId = "brewinandchewin:keg";
+    private const string CoasterId = "brewinandchewin:coaster";
 
     /// <summary>Confirmed via bytecode plus the user's own real-content test (see class doc): the
     /// source slots that still exist on target, needing renumbering. 6 is the real tankard/mug input;
@@ -76,7 +77,15 @@ public static class BrewinAndChewinSchemas
     /// </summary>
     public static void DispatchInventory(CompoundTag parent, string key, string path, ConversionContext ctx)
     {
-        if (parent.Get<StringTag>("id")?.Value != KegId)
+        string? blockEntityId = parent.Get<StringTag>("id")?.Value;
+
+        if (blockEntityId == CoasterId)
+        {
+            MigrateCoasterInventory(parent, key, path, ctx);
+            return;
+        }
+
+        if (blockEntityId != KegId)
         {
             GenericInventoryHandling(parent[key], path, ctx);
             return;
@@ -163,6 +172,50 @@ public static class BrewinAndChewinSchemas
             _ => -1
         };
         return slotTag is ByteTag or IntTag;
+    }
+
+    /// <summary>
+    /// <c>brewinandchewin:coaster</c>'s own storage mechanic was rewritten entirely between source and
+    /// target, not just renamed -- source's <c>ItemCoasterBlockEntity</c> wraps a single-slot
+    /// <c>ItemStackHandlerContainer</c> in <c>Inventory: {Size, Items}</c> (confirmed via bytecode);
+    /// target's <c>CoasterBlockEntity</c> holds a plain <c>NonNullList&lt;ItemStack&gt;</c> (size 4) saved
+    /// via vanilla's own <c>ContainerHelper.saveAllItems</c>, which writes a bare top-level <c>Items</c>
+    /// list directly on the block entity -- no wrapper at all. Confirmed against a real populated
+    /// <c>world_neoforge_sample</c> coaster (a real <c>inmis:frayed_backpack</c> the user placed
+    /// specifically to test this): the real block entity has <c>Items</c> as a sibling of <c>id</c>/
+    /// <c>x</c>/<c>y</c>/<c>z</c>, no "Inventory" key at all.
+    /// <para/>
+    /// This unwraps <c>Inventory.Items</c> onto the block entity directly. It does NOT address the
+    /// block's own new <c>size</c>/<c>rotation</c>/<c>invisible</c> blockstate properties (confirmed via
+    /// the same real reference: a coaster with one real item has blockstate
+    /// <c>[size=1,rotation=0,invisible=false]</c>, and the renderer reads <c>size</c> directly off the
+    /// blockstate to decide how many item slots to draw) -- our converted output never sets these
+    /// (source's blockstate has no equivalent property at all), so a converted coaster's items likely
+    /// won't *render* even once the item data itself is in the shape the target expects. Fixing that
+    /// would mean cross-referencing this block entity's position against its own chunk's block palette
+    /// and repacking the palette if multiple coasters currently share one palette entry with different
+    /// real item counts -- real palette repacking, a capability this project has flagged as needed but
+    /// never built (§6.3.2, §6.5.6) -- scoped as a separate, larger follow-up rather than guessed at here.
+    /// </summary>
+    private static void MigrateCoasterInventory(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not CompoundTag inventory || inventory.Get<ListTag>("Items") is not { } items)
+        {
+            ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        var i = 0;
+        foreach (NbtTag item in items)
+        {
+            if (item is CompoundTag ct) ItemSchemas.ItemStack.Apply(ct, $"{path}/Items[{i}]", ctx);
+            else ctx.ReportUnknown($"{path}/Items[{i}]", item);
+            i++;
+        }
+
+        parent.Remove(key);
+        parent["Items"] = items;
+        ctx.ReportSubstituted(path, "Inventory: {Size, Items} (1.20.1 shape)", "Items (1.21.1 shape, bare list, no wrapper)");
     }
 
     /// <summary>Exactly what <c>RecurseListOrCompound("Inventory", ItemSchemas.ItemStack,

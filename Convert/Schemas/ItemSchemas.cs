@@ -146,7 +146,7 @@ public static class ItemSchemas
             .Defer("MatchedAttributes", "may reference attribute IDs needing a check, like player Attributes")
             .Defer("Decorations", "banner-pattern-like decoration list (shields); may carry data-driven pattern IDs, not yet reviewed")
             .Defer("SequencedAssembly", "Create sequenced-assembly tracking -- 'id' likely a recipe/step reference needing a check")
-            .Recurse("Contraption", ContraptionSchema.Contraption)
+            .Transform("Contraption", ContraptionSchema.DispatchContraptionField)
             // A paginated guide/catalog-style book's own page list -- confirmed real via
             // ConversionContext's item-hiding guard to hold real "Icon" item stacks per entry, not just
             // cosmetic bookmark state as originally guessed alongside "Type"/"Readonly".

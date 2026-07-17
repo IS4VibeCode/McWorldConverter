@@ -19,6 +19,38 @@ namespace McWorldConverter.Convert.Schemas;
 /// </summary>
 public static class ContraptionSchema
 {
+    /// <summary>
+    /// Registered wherever a "Contraption" field is reached (a plain entity's own field via
+    /// <see cref="EntitySchema"/>, or a nested reference inside an item's own tag via
+    /// <see cref="ItemSchemas"/>' <c>ItemTag</c>) in place of a plain <c>Recurse(key, Contraption)</c>.
+    /// Runs the ordinary schema walk, then proactively componentizes every item stack found anywhere
+    /// inside (<see cref="ItemComponentization.ComponentizeNestedItemsRecursively"/>) -- confirmed
+    /// necessary not only for the item form (<c>create:minecart_contraption_data</c>, where the whole
+    /// compound becomes a real component and DFU can never reach it again) but ALSO for a Contraption
+    /// reached as a plain entity field: a real live test found an enchanted book's enchantment still
+    /// didn't survive inside a placed <c>create:contraption</c> entity's own captured chest, confirming
+    /// DFU doesn't reliably walk this deep into entity-embedded data either -- the same class of gap
+    /// already flagged (but left unfixed, pending real confirmation) for entity-held equipment in
+    /// CLAUDE.md §6.5.27. Since a Contraption's item content needs this treatment unconditionally
+    /// regardless of which context it was reached from, this is now the ONLY way "Contraption" gets
+    /// processed anywhere in the schema -- there is no plain, non-componentizing path left.
+    /// </summary>
+    public static void DispatchContraptionField(NoNBT.Tags.CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not NoNBT.Tags.CompoundTag contraption) { ctx.ReportUnknown(path, parent[key]); return; }
+        ApplyFully(contraption, path, ctx);
+        ctx.MarkHandled();
+    }
+
+    /// <summary>Shared by <see cref="DispatchContraptionField"/> and
+    /// <see cref="ItemComponentization"/>'s own minecart-contraption-item componentization, so both
+    /// paths run the identical ordinary-schema-walk-then-componentize-items sequence.</summary>
+    public static void ApplyFully(NoNBT.Tags.CompoundTag contraption, string path, ConversionContext ctx)
+    {
+        Contraption.Apply(contraption, path, ctx);
+        ItemComponentization.ComponentizeNestedItemsRecursively(contraption, path, ctx);
+    }
+
     public static readonly CompoundSchema Contraption = new("Contraption");
     public static readonly CompoundSchema Blocks = new("Contraption.Blocks");
     public static readonly CompoundSchema BlockListEntry = new("Contraption.BlockListEntry");
