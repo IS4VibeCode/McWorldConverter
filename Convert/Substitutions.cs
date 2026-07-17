@@ -78,6 +78,30 @@ public static class Substitutions
         // loadAdditional at all -- it holds no persisted per-instance data, purely a client-side smoke-
         // particle emitter driven by the block state (task #60).
         ["sootychimneys:chimney_block_entity"] = "sootychimneys:chimney",
+
+        // farmersrespite's 14 "brew strength" prefix variants (confirmed via lang-key diff, §6.5.28)
+        // were replaced by the target port's brew-ADDITIVE suffix system on the plain-named item, not
+        // discontinued -- confirmed present in both jars' own lang files
+        // (Farmersrespite-Fabric-3.0.8.jar's source ids vs. farmersrespite-1.21.1-3.0.0.jar's target
+        // ids). User's explanation, matching vanilla potion brewing conventions: "strong" (like
+        // glowstone -- amplifies effect) -> "_with_sugar"; "long" (like redstone -- extends duration,
+        // reduces potency) -> "_with_milk". Recipes changed on the target side but the resulting
+        // effect is the same, per the user -- a plain 1:1 id rewrite, no data reshape needed (these are
+        // ordinary food items, same shape as any other farmersrespite drink).
+        ["farmersrespite:strong_green_tea"] = "farmersrespite:green_tea_with_sugar",
+        ["farmersrespite:strong_yellow_tea"] = "farmersrespite:yellow_tea_with_sugar",
+        ["farmersrespite:strong_black_tea"] = "farmersrespite:black_tea_with_sugar",
+        ["farmersrespite:strong_purulent_tea"] = "farmersrespite:purulent_tea_with_sugar",
+        ["farmersrespite:strong_rose_hip_tea"] = "farmersrespite:rose_hip_tea_with_sugar",
+        ["farmersrespite:strong_coffee"] = "farmersrespite:coffee_with_sugar",
+        ["farmersrespite:strong_apple_cider"] = "farmersrespite:apple_cider_with_sugar",
+        ["farmersrespite:strong_melon_juice"] = "farmersrespite:melon_juice_with_sugar",
+        ["farmersrespite:long_green_tea"] = "farmersrespite:green_tea_with_milk",
+        ["farmersrespite:long_yellow_tea"] = "farmersrespite:yellow_tea_with_milk",
+        ["farmersrespite:long_black_tea"] = "farmersrespite:black_tea_with_milk",
+        ["farmersrespite:long_dandelion_tea"] = "farmersrespite:dandelion_tea_with_milk",
+        ["farmersrespite:long_coffee"] = "farmersrespite:coffee_with_milk",
+        ["farmersrespite:long_apple_cider"] = "farmersrespite:apple_cider_with_milk",
     };
 
     /// <summary>
