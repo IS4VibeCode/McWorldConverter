@@ -64,6 +64,20 @@ public static class Substitutions
         ["villager-hats:shepherd_hat"] = "villagerhats:shepherd_hat",
         ["villager-hats:librarian_hat"] = "villagerhats:librarian_hat",
         ["villager-hats:butcher_hat"] = "villagerhats:butcher_hat",
+
+        // sootychimneys' block ids are all unchanged between the source (SootyChimneysFabric-1.1.0.jar)
+        // and target (sootychimneys-neoforge-1.3.5.jar) jars -- only the shared block-entity TYPE id
+        // changed, confirmed via bytecode disassembly of each side's registration:
+        // source (me.otomir23.sootychimneys.setup.ModBlockEntities): registers under the literal string
+        // "chimney_block_entity" -> full id "sootychimneys:chimney_block_entity".
+        // target (io.github.mortuusars.sootychimneys.SootyChimneys$BlockEntityTypes): registers under
+        // "chimney" -> full id "sootychimneys:chimney". A surviving block does not imply a surviving
+        // block entity (CLAUDE.md §6.3.2, Create's encased_fluid_pipe) -- this was exactly that case,
+        // just a rename rather than a removal. Confirmed safe as a plain id rewrite with no NBT shape
+        // migration needed: neither side's ChimneyBlockEntity class overrides saveAdditional/
+        // loadAdditional at all -- it holds no persisted per-instance data, purely a client-side smoke-
+        // particle emitter driven by the block state (task #60).
+        ["sootychimneys:chimney_block_entity"] = "sootychimneys:chimney",
     };
 
     /// <summary>
