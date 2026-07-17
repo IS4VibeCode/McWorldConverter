@@ -47,7 +47,7 @@ public static class ChunkSchema
     static ChunkSchema()
     {
         BlockPaletteEntry
-            .Substitute("Name", Substitutions.BlockAndItemIds, "block ID needs target-existence check (§6.3)")
+            .Transform("Name", BannerSchemas.DispatchBlockPaletteEntryName)
             .Defer("Properties", "blockstate property VALUES occasionally need remapping too, e.g. " +
                                   "Create's rope True->true casing, fluid_tank light_level removal (§6.3.2)");
 
@@ -262,7 +262,7 @@ public static class ChunkSchema
                 "Heightmaps", "block_ticks", "fluid_ticks", "isLightOn", "CarvingMasks",
                 "Railways_DataVersion", "DataVersion", "Status")
             .RecurseList("sections", Section)
-            .RecurseList("block_entities", BlockEntity)
+            .Transform("block_entities", BannerSchemas.DispatchBlockEntities)
             .Recurse("structures", Structures)
             // §6.3.1 documented this chunk-level "entities" key as "a benign leftover stub, always
             // empty" (distinct from the real per-chunk entity list in the separate entities/ region

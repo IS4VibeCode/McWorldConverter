@@ -436,7 +436,7 @@ int RunDumpBlocks(string world, int x1, int y1, int z1, int x2, int y2, int z2, 
                         if (entry.Get<CompoundTag>("Properties") is { } p && p.Count > 0)
                         {
                             var parts = new List<string>();
-                            foreach ((string pk, NbtTag pv) in p) parts.Add($"{pk}={(pv as StringTag)?.Value}");
+                            foreach ((string pk, NbtTag pv) in p) parts.Add($"{pk}={(pv as StringTag)?.Value}[{pv.GetType().Name}]");
                             props = string.Join(",", parts);
                         }
                         names[pi++] = (name, props);
@@ -536,7 +536,7 @@ int RunDumpChunkSections(string world, int chunkX, int chunkZ, int minSectionY, 
                 if (entry.Get<CompoundTag>("Properties") is { } p && p.Count > 0)
                 {
                     var parts = new List<string>();
-                    foreach ((string pk, NbtTag pv) in p) parts.Add($"{pk}={(pv as StringTag)?.Value}");
+                    foreach ((string pk, NbtTag pv) in p) parts.Add($"{pk}={(pv as StringTag)?.Value}[{pv.GetType().Name}]");
                     props = string.Join(",", parts);
                 }
                 Console.WriteLine($"     [{idx}] {name}" + (props is null ? "" : $"  [{props}]"));
