@@ -31,6 +31,6 @@ public static class PoiSchema
 
         Record
             .PassThrough("pos", "free_tickets")
-            .Defer("type", "POI type id -- data-driven since 1.14 (modded workstation blocks register their own), needs target-existence check (§6.3)");
+            .Substitute("type", Substitutions.PoiTypeIds, "POI type id -- data-driven since 1.14 (modded workstation blocks register their own), needs target-existence check (§6.3)");
     }
 }

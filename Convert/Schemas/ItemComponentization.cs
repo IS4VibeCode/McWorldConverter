@@ -98,6 +98,35 @@ public static class ItemComponentization
     }
 
     /// <summary>
+    /// Registered as the "tag" handler on <see cref="EntitySchema.EntityItemStack"/> in place of the
+    /// ordinary <see cref="DispatchItemTag"/>: for an entity-embedded item, ALWAYS componentizes "tag"
+    /// via <see cref="ConvertTagFieldsToComponents"/> (after checking the same special cases as
+    /// everywhere else) instead of falling through to <see cref="ItemSchemas.ItemTag"/>'s
+    /// trust-DFU-for-vanilla-items path. Confirmed real, entity-embedded-specific DFU gap, same class as
+    /// <see cref="RenameCountToLowercaseInt"/>'s already-fixed Count field: a boat's carried banner
+    /// (MoreBannerFeatures' own "Banner" ItemStack field) still has tag.BlockEntityTag.Patterns in
+    /// 1.20.1 shape after our own Phase 1 pass (confirmed directly against world_sample), and per a
+    /// live-test report the patterns are lost on load. Ordinary (non-entity) items still leave "tag" to
+    /// DFU as before via <see cref="DispatchItemTag"/> -- this is scoped to entity-held items
+    /// specifically, matching the confirmed failure class rather than broadening it further.
+    /// </summary>
+    public static void DispatchEntityItemTag(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not CompoundTag tag)
+        {
+            ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        string id = parent.Get<StringTag>("id")?.Value ?? "minecraft:air";
+
+        if (TryComponentizeSpecialCase(id, tag, parent, path, ctx)) return;
+
+        ConvertTagFieldsToComponents(tag, parent, path, ctx);
+        parent.Remove(key);
+    }
+
+    /// <summary>
     /// The single dispatch point for "does this item id have a confirmed non-DFU-reachable tag shape,
     /// and if so how do we componentize it" -- shared by <see cref="DispatchItemTag"/> (Phase 1's
     /// ordinary top-level item path) and <see cref="ComponentizeNestedItemStack"/> (items nested inside
@@ -117,11 +146,63 @@ public static class ItemComponentization
         // its OWN tag (display.color, etc.) componentized. Confirmed via a real live-test miss: a real
         // dyed inmis:frayed_backpack with no Inventory field fell through to the plain ItemTag path
         // (since the old gate failed) and stayed undyed on target -- DFU does not generically convert
-        // display.color -> minecraft:dyed_color the way it does Enchantments/Damage/RepairCost for
-        // arbitrary item ids (most likely because vanilla's own dye-color fixer is scoped to a fixed
-        // list of vanilla dyeable items, not a structural any-item transform). ComponentizeInmisBackpack/
-        // ComponentizeScoutBag both tolerate a null list now, correctly omitting the container component
-        // entirely when there's genuinely no Inventory/Items field yet (see their own doc comments).
+        // display.color -> minecraft:dyed_color for arbitrary item ids (most likely because vanilla's
+        // own dye-color fixer is scoped to a fixed list of vanilla dyeable items, not a structural
+        // any-item transform). ComponentizeInmisBackpack/ComponentizeScoutBag both tolerate a null list
+        // now, correctly omitting the container component entirely when there's genuinely no
+        // Inventory/Items field yet (see their own doc comments).
+        //
+        // CORRECTION, confirmed by a real live-test report: the line this comment used to end with --
+        // "...the way it does [convert] Enchantments/Damage/RepairCost for arbitrary item ids" -- was
+        // wrong. A plain enchanted item sitting in ORDINARY player inventory (not a modded container,
+        // not entity-embedded, the single most standard vanilla path there is) still had
+        // tag.StoredEnchantments/tag.Enchantments in 1.20.1 shape after conversion, and the user
+        // reported "all enchantments have disappeared, even on items in the inventory" after a real
+        // server load. This is the same class of gap as display.color/map/banner_patterns, just for a
+        // field this project had assumed (never actually tested) was safe.
+        //
+        // SECOND CORRECTION, confirmed by another round of real live-test reports: this check used to
+        // be scoped to Enchantments/StoredEnchantments only, on the theory that everything else
+        // ConvertTagFieldsToComponents knows how to handle (Damage, RepairCost, Potion) was safely
+        // DFU-reachable at this same standard, uncontained path -- never actually verified, same mistake
+        // as the original Enchantments assumption. A real top-level minecraft:potion in ordinary player
+        // EnderItems (not nested in any container) still had tag.Potion in 1.20.1 shape after our own
+        // Phase 1 pass; the user separately reported "unenchanted damaged items in a chest lost their
+        // damage value" and "potions lost their effect" from a live server. A real player_head nested one
+        // level into a shulker box also had tag.SkullOwner swept into custom_data instead of the real
+        // minecraft:profile component (see ConvertTagFieldsToComponents' own SkullOwner case) -- since
+        // that sweep only happens once full componentization already fires for some OTHER reason, a
+        // player head with no other trigger field present (an ordinary named skull, no enchantments) at
+        // this same standard, uncontained path would still be fully missed today. Broadened the check to
+        // cover every field ConvertTagFieldsToComponents specifically knows how to convert, not just
+        // Enchantments -- matching what DispatchEntityItemTag already does unconditionally for
+        // entity-held items, just extended to ordinary items too. Anything not listed here still falls
+        // through to the ordinary trust-DFU ItemTag.Apply path, same as before.
+        if (tag.ContainsKey("Enchantments") || tag.ContainsKey("StoredEnchantments") ||
+            tag.ContainsKey("Damage") || tag.ContainsKey("RepairCost") || tag.ContainsKey("Potion") ||
+            tag.ContainsKey("SkullOwner"))
+        {
+            ConvertTagFieldsToComponents(tag, target, path, ctx);
+            target.Remove("tag");
+            return true;
+        }
+
+        // A shulker-box-shaped item (any of the 17 vanilla shulker box items) -- same DFU gap class as
+        // banners: whatever vanilla fixer moves a shulker box's contents into components["minecraft:
+        // container"] is (like BannerPatternFormatFix) almost certainly scoped to a real block entity,
+        // not an item's own BlockEntityTag copy of the same shape. Confirmed via a real user report:
+        // "shulker boxes lost their contents". Checked structurally (an Items list under BlockEntityTag)
+        // rather than against all 17 colored item ids, and NOT gated on BlockEntityTag.id ==
+        // "minecraft:shulker_box" -- the banner case above turned out to have real-world instances
+        // (a MoreBannerFeatures boat's "Banner" field) missing that id field entirely, so the same
+        // structural-only check is applied here preemptively rather than waiting for a matching report.
+        if (tag.Get<CompoundTag>("BlockEntityTag") is { } shulkerBlockEntityTag &&
+            shulkerBlockEntityTag.Get<ListTag>("Items") is { } shulkerItems)
+        {
+            ComponentizeShulkerBox(target, tag, shulkerBlockEntityTag, shulkerItems, path, ctx);
+            return true;
+        }
+
         if (InmisContainerItemIds.Contains(id))
         {
             ComponentizeInmisBackpack(target, tag, tag.Get<ListTag>("Inventory"), path, ctx);
@@ -152,6 +233,30 @@ public static class ItemComponentization
             return true;
         }
 
+        // A patterned banner ITEM (minecraft:<color>_banner) -- vanilla, same class of DFU gap already
+        // confirmed for display.color/map: a real banner sitting in ordinary player inventory
+        // (world_sample's level.dat/Data/Player/Inventory and the standalone playerdata file both) still
+        // had tag.BlockEntityTag.Patterns in 1.20.1 shape after our own Phase 1 pass, confirmed via a
+        // user report -- DFU's own BannerPatternFormatFix (see BannerSchemas' own doc comment) is a
+        // NamedEntityFix keyed to References.BLOCK_ENTITY, "minecraft:banner", which only fires for an
+        // actual block entity, not an item's own BlockEntityTag wrapper copy of the same shape. Gated on
+        // Patterns actually being present -- an unpatterned (plain dyed) banner has nothing to convert
+        // and safely falls through to the ordinary trust-DFU path.
+        //
+        // Deliberately NOT gated on BlockEntityTag.id == "minecraft:banner": a real banner picked up
+        // from a placed block carries that field (it's the block entity's own self-describing id,
+        // preserved verbatim by ItemStack.save()), but a real jacaranda boat's MoreBannerFeatures
+        // "Banner" field (a boat entity, not an item in a container) had BlockEntityTag: {Patterns: [...]}
+        // with NO id field at all -- confirmed against real world content. Both are unambiguously banner
+        // data; Patterns' presence alone is sufficient.
+        if (BannerSchemas.IsStandingBannerName(id, out _) &&
+            tag.Get<CompoundTag>("BlockEntityTag") is { } bannerBlockEntityTag &&
+            bannerBlockEntityTag.Get<ListTag>("Patterns") is { } bannerPatterns)
+        {
+            ComponentizeBanner(target, tag, bannerPatterns, path, ctx);
+            return true;
+        }
+
         // Create's minecart-contraption items -- the whole "how do we place a moving structure back
         // down from an item" mechanic breaks entirely if this doesn't move: the target's
         // MinecartContraptionItem reads its blueprint exclusively from the
@@ -162,6 +267,18 @@ public static class ItemComponentization
         if (ContraptionItemIds.Contains(id) && tag.Get<CompoundTag>("Contraption") is { } contraption)
         {
             ComponentizeMinecartContraption(target, tag, contraption, path, ctx);
+            return true;
+        }
+
+        // Create's schematic item -- confirmed via bytecode disassembly of the real SchematicItem/
+        // AllDataComponents classes that its data moved entirely off "tag" onto Create's own registered
+        // components (create:schematic_owner/_file/_anchor/_rotation/_mirror/_bounds/_deployed), the
+        // same "modded item's own data adopting the component system, DFU never touches it" class of gap
+        // as create:minecart_contraption_data. Confirmed real content: a user report ("schematics lost
+        // their tag") plus real Owner/File/Anchor/Bounds/Rotation/Mirror/Deployed data found in the world.
+        if (id == "create:schematic" && (tag.ContainsKey("Anchor") || tag.ContainsKey("Owner") || tag.ContainsKey("File")))
+        {
+            ComponentizeSchematic(target, tag, path, ctx);
             return true;
         }
 
@@ -222,6 +339,84 @@ public static class ItemComponentization
         ctx.ReportSubstituted(path, "tag.Contraption (1.20.1 shape)", "components[\"create:minecart_contraption_data\"] (1.21.1 shape)");
     }
 
+    private static readonly IReadOnlyDictionary<string, string> SchematicRotationIds = new Dictionary<string, string>
+    {
+        ["NONE"] = "none",
+        ["CLOCKWISE_90"] = "clockwise_90",
+        ["CLOCKWISE_180"] = "180",
+        ["COUNTERCLOCKWISE_90"] = "counterclockwise_90",
+    };
+
+    private static readonly IReadOnlyDictionary<string, string> SchematicMirrorIds = new Dictionary<string, string>
+    {
+        ["NONE"] = "none",
+        ["LEFT_RIGHT"] = "left_right",
+        ["FRONT_BACK"] = "front_back",
+    };
+
+    /// <summary>
+    /// Create's schematic item -- confirmed via bytecode disassembly of the real target jar
+    /// (<c>SchematicItem</c>/<c>AllDataComponents</c>) that every field moved off "tag" onto Create's own
+    /// registered components: <c>create:schematic_owner</c>/<c>_file</c> (bare strings, unchanged),
+    /// <c>_deployed</c> (bare byte/bool, unchanged), <c>_anchor</c>/<c>_bounds</c> (both
+    /// <c>Codec.INT_STREAM</c> -- a real <c>IntArrayTag[3]</c>, not the old compound-with-X/Y/Z shape for
+    /// Anchor, and not just a plain ListTag for Bounds), and <c>_rotation</c>/<c>_mirror</c> (vanilla
+    /// enums serialized via their real <c>StringRepresentable</c> ids, confirmed against the enums' own
+    /// source -- NOT a simple lowercase of the old Java enum name: Rotation.CLOCKWISE_180's real id is
+    /// bare <c>"180"</c>). Unrecognized Rotation/Mirror values (should not occur; both are closed
+    /// vanilla enums) are reported Unknown rather than guessed at.
+    /// </summary>
+    private static void ComponentizeSchematic(CompoundTag parent, CompoundTag tag, string path, ConversionContext ctx)
+    {
+        var components = new CompoundTag(null);
+
+        if (tag.Get<StringTag>("Owner") is { } owner) components["create:schematic_owner"] = new StringTag(null, owner.Value);
+        if (tag.Get<StringTag>("File") is { } file) components["create:schematic_file"] = new StringTag(null, file.Value);
+        if (tag.Get<ByteTag>("Deployed") is { } deployed) components["create:schematic_deployed"] = new ByteTag(null, deployed.Value);
+
+        if (tag.Get<CompoundTag>("Anchor") is { } anchor &&
+            anchor.Get<IntTag>("X") is { } ax && anchor.Get<IntTag>("Y") is { } ay && anchor.Get<IntTag>("Z") is { } az)
+        {
+            components["create:schematic_anchor"] = new IntArrayTag(null, [ax.Value, ay.Value, az.Value]);
+        }
+
+        if (tag.Get<ListTag>("Bounds") is { } bounds && bounds.Count == 3 &&
+            bounds[0] is IntTag bx && bounds[1] is IntTag by && bounds[2] is IntTag bz)
+        {
+            components["create:schematic_bounds"] = new IntArrayTag(null, [bx.Value, by.Value, bz.Value]);
+        }
+
+        if (tag.Get<StringTag>("Rotation") is { } rotation)
+        {
+            if (SchematicRotationIds.TryGetValue(rotation.Value, out string? rotationId))
+                components["create:schematic_rotation"] = new StringTag(null, rotationId);
+            else
+                ctx.ReportUnknown($"{path}/tag/Rotation", rotation);
+        }
+
+        if (tag.Get<StringTag>("Mirror") is { } mirror)
+        {
+            if (SchematicMirrorIds.TryGetValue(mirror.Value, out string? mirrorId))
+                components["create:schematic_mirror"] = new StringTag(null, mirrorId);
+            else
+                ctx.ReportUnknown($"{path}/tag/Mirror", mirror);
+        }
+
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k is "Owner" or "File" or "Deployed" or "Anchor" or "Bounds" or "Rotation" or "Mirror") continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.{Owner,File,Anchor,Bounds,Rotation,Mirror,Deployed} (1.20.1 shape)", "components[\"create:schematic_*\"] (1.21.1 shape)");
+    }
+
     /// <summary>
     /// See the call site's comment: a real live-tested map (this project's own <c>world_sample</c>,
     /// reported by the user as rendering with no map contents at all after conversion despite
@@ -248,6 +443,259 @@ public static class ItemComponentization
         parent.Remove("tag");
         parent["components"] = components;
         ctx.ReportSubstituted(path, "tag.map (1.20.1 shape)", "components[\"minecraft:map_id\"] (1.21.1 shape)");
+    }
+
+    /// <summary>
+    /// Converts a legacy <c>Patterns: [{Pattern: String, Color: Int}]</c> list (a banner block entity's
+    /// own shape, or an item's copy of it under <c>tag.BlockEntityTag</c>) into the real 1.21.1
+    /// <c>minecraft:banner_patterns</c> component shape: a BARE list of <c>{pattern, color}</c>
+    /// (<c>BannerPatternLayers</c>'s own codec is <c>Layer.CODEC.listOf()</c>, no wrapper key). Reuses
+    /// <see cref="BannerSchemas"/>'s existing legacy pattern-code/color tables (built for the
+    /// ceiling-banner block-entity case) rather than duplicating them.
+    /// </summary>
+    private static ListTag ConvertBannerPatternsList(ListTag oldPatterns, string path, ConversionContext ctx)
+    {
+        var newPatterns = new ListTag(null, NbtTagType.Compound);
+        var i = 0;
+        foreach (NbtTag layer in oldPatterns)
+        {
+            if (layer is CompoundTag layerCompound)
+            {
+                string oldPattern = layerCompound.Get<StringTag>("Pattern")?.Value ?? "";
+                string newPattern = BannerSchemas.PatternIdMap.GetValueOrDefault(oldPattern, oldPattern);
+                int color = layerCompound.Get<IntTag>("Color")?.Value ?? 0;
+                newPatterns.Add(new CompoundTag(null)
+                {
+                    ["pattern"] = new StringTag(null, newPattern),
+                    ["color"] = new StringTag(null, BannerSchemas.FixColor(color)),
+                });
+            }
+            else
+            {
+                ctx.ReportUnknown($"{path}/Patterns[{i}]", layer);
+            }
+            i++;
+        }
+        return newPatterns;
+    }
+
+    /// <summary>
+    /// Converts a legacy <c>Enchantments</c>/<c>StoredEnchantments</c>-shaped list
+    /// (<c>[{id: String, lvl: Short}]</c>) into the real 1.21.1 <c>ItemEnchantments</c> shape's
+    /// "levels" map (<c>{&lt;id&gt;: lvl}</c>) -- confirmed via <c>ItemEnchantments.CODEC</c>'s real
+    /// source (<c>FULL_CODEC</c>: <c>{levels: {...}, show_in_tooltip: bool}</c>, the "levels" field
+    /// mandatory, "show_in_tooltip" optional and defaulted to true so it's safely omitted). Shared by
+    /// the item-component case (wrapped as <c>components["minecraft:enchantments"/"minecraft:
+    /// stored_enchantments"] = {levels: ...}</c>) and a modded block entity's own top-level
+    /// <c>Enchantments</c> field (confirmed via createenchantablemachinery's real target jar, which
+    /// reads/writes <c>ItemEnchantments.CODEC</c> directly under the SAME key name "Enchantments",
+    /// unrenamed -- see <see cref="ChunkSchema.DispatchBlockEntityEnchantments"/>). A genuinely empty
+    /// compound element (<c>{}</c>) is skipped, not reported -- the same real-world edge case already
+    /// found once for item Enchantments (20 occurrences in the full world, never in world_sample).
+    /// </summary>
+    private static CompoundTag ConvertEnchantmentsList(ListTag oldEnchantments, string path, ConversionContext ctx)
+    {
+        var levels = new CompoundTag(null);
+        var i = 0;
+        foreach (NbtTag ench in oldEnchantments)
+        {
+            if (ench is CompoundTag ec && ec.Get<StringTag>("id")?.Value is { } enchId && ec.Get<ShortTag>("lvl")?.Value is { } lvl)
+                levels[enchId] = new IntTag(null, lvl);
+            else if (ench is CompoundTag empty && empty.Count == 0)
+            {
+                // See the doc comment above -- carries zero enchantment data, silently omitted.
+            }
+            else
+                ctx.ReportUnknown($"{path}[{i}]", ench);
+            i++;
+        }
+        return levels;
+    }
+
+    /// <summary>
+    /// The old <c>SkullOwner: {Id: IntArray[4], Name: String, Properties: {&lt;key&gt;: [{Value, Signature}, ...]}}</c>
+    /// shape (vanilla's classic per-item GameProfile serialization) to the real 1.21.1
+    /// <c>minecraft:profile</c> component, confirmed against the real mojmap <c>ResolvableProfile</c>
+    /// record/codec: <c>{name: Optional&lt;String&gt;, id: Optional&lt;UUID&gt;, properties:
+    /// List&lt;Property{name, value, signature}&gt;}</c>. <c>UUIDUtil.CODEC</c> is
+    /// <c>Codec.INT_STREAM</c> -- the UUID representation is unchanged from the old <c>Id</c> field, no
+    /// value transform needed, just a lowercase rename. Each old <c>Properties</c> key (almost always
+    /// just "textures") fans out into one list element per entry under that key, carrying the key itself
+    /// as the new element's own "name" field -- this is what makes the map-of-lists shape collapse into
+    /// a flat list. Any other sibling field on the old SkullOwner compound (unconfirmed to occur in
+    /// practice) is dropped rather than guessed at, since ResolvableProfile has no equivalent slot for it.
+    /// </summary>
+    private static CompoundTag ConvertSkullOwnerToProfile(CompoundTag skullOwner)
+    {
+        var profile = new CompoundTag(null);
+        if (skullOwner.Get<StringTag>("Name") is { } name) profile["name"] = new StringTag(null, name.Value);
+        if (skullOwner.Get<IntArrayTag>("Id") is { } id) profile["id"] = new IntArrayTag(null, id.Value);
+
+        if (skullOwner.Get<CompoundTag>("Properties") is { } oldProperties)
+        {
+            var properties = new ListTag(null, NbtTagType.Compound);
+            foreach ((string propertyName, NbtTag propertyValues) in oldProperties)
+            {
+                if (propertyValues is not ListTag entries) continue;
+                foreach (NbtTag entry in entries)
+                {
+                    if (entry is not CompoundTag entryCompound || entryCompound.Get<StringTag>("Value") is not { } entryValue) continue;
+                    var property = new CompoundTag(null)
+                    {
+                        ["name"] = new StringTag(null, propertyName),
+                        ["value"] = new StringTag(null, entryValue.Value),
+                    };
+                    if (entryCompound.Get<StringTag>("Signature") is { } signature) property["signature"] = new StringTag(null, signature.Value);
+                    properties.Add(property);
+                }
+            }
+            if (properties.Count > 0) profile["properties"] = properties;
+        }
+
+        return profile;
+    }
+
+    /// <summary>
+    /// Registered on <see cref="ChunkSchema.BlockEntity"/>'s "Enchantments" key in place of the old
+    /// <c>RecurseList(..., ItemSchemas.EnchantmentEntry)</c> (which left the field in legacy shape,
+    /// trusting DFU): a modded machine block entity's own configured-enchantments field (confirmed real
+    /// for createenchantablemachinery's enchantable drill/saw/mixer/press/plough/roller/millstone/
+    /// harvester/fan/crusher/spout family, all sharing one delegate class -- see
+    /// <see cref="ConvertEnchantmentsList"/>'s doc comment). Not an item at all, so this isn't a DFU gap
+    /// in the usual sense -- mods essentially never ship their own DataFixers (CLAUDE.md §4), so a
+    /// modded block entity's own legacy-shaped field was never going to be touched by anything but us.
+    /// Confirmed real user report: "enchanted mechanical drills... lose their enchantments" both
+    /// placed normally and captured inside a Create contraption (the latter for free, since
+    /// <see cref="ContraptionSchema"/>'s captured-block Data already reuses this exact schema).
+    /// Registered generically (any block entity, any mod) rather than gated to a specific id, matching
+    /// how the field was already registered before -- a literal "Enchantments" key on a block entity
+    /// has no other plausible meaning, and every real instance found across the whole world (0 unknown
+    /// on multiple full-world runs) already had exactly the {id, lvl} shape this expects.
+    /// </summary>
+    public static void DispatchBlockEntityEnchantments(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not ListTag oldEnchantments)
+        {
+            ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        parent[key] = new CompoundTag(null) { ["levels"] = ConvertEnchantmentsList(oldEnchantments, path, ctx) };
+        ctx.ReportSubstituted(path, "Enchantments[]{id,lvl} (1.20.1 shape)", "Enchantments{levels} (1.21.1 shape, ItemEnchantments.CODEC)");
+    }
+
+    /// <summary>
+    /// A patterned banner ITEM (<c>minecraft:&lt;color&gt;_banner</c>) sitting anywhere DFU's own
+    /// <c>BannerPatternFormatFix</c> doesn't reach: that fixer is a <c>NamedEntityFix</c> keyed to
+    /// <c>References.BLOCK_ENTITY, "minecraft:banner"</c>, so it only ever fires for a REAL block
+    /// entity, never for an item's own <c>tag.BlockEntityTag</c> copy of the same shape -- confirmed via
+    /// a real user report: a banner sitting in ordinary player inventory (not even a modded container or
+    /// entity-embedded field) still had its patterns lost after conversion. Same
+    /// gate-on-leftover/display-extraction shape as <see cref="ComponentizeMap"/>.
+    /// </summary>
+    private static void ComponentizeBanner(CompoundTag parent, CompoundTag tag, ListTag patterns, string path, ConversionContext ctx)
+    {
+        var components = new CompoundTag(null)
+        {
+            ["minecraft:banner_patterns"] = ConvertBannerPatternsList(patterns, $"{path}/tag/BlockEntityTag", ctx),
+        };
+
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k == "BlockEntityTag") continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.BlockEntityTag.Patterns (1.20.1 shape)", "components[\"minecraft:banner_patterns\"] (1.21.1 shape)");
+    }
+
+    /// <summary>
+    /// A shulker box ITEM's contents (<c>tag.BlockEntityTag.Items</c>, vanilla's own block-entity
+    /// convention: each element already <c>{Slot, id, Count, tag}</c> -- the same plain item-stack
+    /// shape <see cref="ComponentizeNestedItemStack"/> already handles) -> the real 1.21.1
+    /// <c>minecraft:container</c> component: confirmed via <c>ItemContainerContents</c>'s own codec
+    /// (<c>Slot.CODEC.sizeLimitedListOf(256).xmap(...)</c>, <c>Slot{slot: Int, item: ItemStack}</c>) --
+    /// a bare, sparse list (no wrapper key, empty slots omitted), the exact shape already confirmed for
+    /// Scout's own container usage since Scout reuses this same vanilla component directly.
+    /// </summary>
+    private static void ComponentizeShulkerBox(CompoundTag parent, CompoundTag tag, CompoundTag blockEntityTag, ListTag items, string path, ConversionContext ctx)
+    {
+        var slots = new ListTag(null, NbtTagType.Compound);
+        var i = 0;
+        foreach (NbtTag entry in items)
+        {
+            string entryPath = $"{path}/tag/BlockEntityTag/Items[{i}]";
+            if (entry is CompoundTag entryCompound && entryCompound.Get<ByteTag>("Slot") is { } slot)
+            {
+                slots.Add(new CompoundTag(null)
+                {
+                    ["slot"] = new IntTag(null, slot.Value),
+                    ["item"] = ComponentizeNestedItemStack(entryCompound, entryPath, ctx),
+                });
+            }
+            else if (entry is CompoundTag { Count: 0 })
+            {
+                // A genuinely empty compound placeholder, not an omitted-slot convention -- confirmed
+                // real via a live "minecraft:chest" item worn as a cosmetic hat (a rank/plugin-driven
+                // wearable-block feature, marked by a sibling "TsSaRemove" flag): its synthetic
+                // BlockEntityTag.Items list held 4 literal {} entries with no Slot/id/Count at all,
+                // representing nothing real to preserve (not actual chest inventory content). Nothing
+                // to place in the sparse minecraft:container component and nothing lost by skipping it.
+                ctx.MarkHandled();
+            }
+            else if (entry is CompoundTag denseEntryCompound)
+            {
+                // A real item (has id/Count, sometimes tag) but no Slot field at all -- confirmed real
+                // via the same "minecraft:chest" cosmetic-hat item above, this time actually holding
+                // equipped armor pieces (golden_boots/leather_leggings/golden_chestplate/player_head).
+                // This plugin's synthetic BlockEntityTag.Items list never uses Slot, empty or occupied
+                // alike -- it's a dense, position-addressed list (same convention as Inmis's own dense
+                // backpack list elsewhere in this file), so the loop index IS the slot.
+                slots.Add(new CompoundTag(null)
+                {
+                    ["slot"] = new IntTag(null, i),
+                    ["item"] = ComponentizeNestedItemStack(denseEntryCompound, entryPath, ctx),
+                });
+            }
+            else
+            {
+                ctx.ReportUnknown(entryPath, entry);
+            }
+            i++;
+        }
+
+        var components = new CompoundTag(null) { ["minecraft:container"] = slots };
+
+        // A shulker box's own BlockEntityTag can carry more than just id/Items (e.g. CustomName,
+        // LootTable) -- no confirmed 1.21.1 mapping for those yet, so sweep them into custom_data
+        // (nested under their own BlockEntityTag key, to stay distinguishable) rather than drop them.
+        var blockEntityLeftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in blockEntityTag)
+        {
+            if (k is "id" or "Items") continue;
+            blockEntityLeftover[k] = v;
+        }
+
+        var leftover = new CompoundTag(null);
+        if (blockEntityLeftover.Count > 0) leftover["BlockEntityTag"] = blockEntityLeftover;
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k == "BlockEntityTag") continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.BlockEntityTag.Items (1.20.1 shape)", "components[\"minecraft:container\"] (1.21.1 shape)");
     }
 
     /// <summary>
@@ -555,21 +1003,28 @@ public static class ItemComponentization
                     // Same {levels: {<id>: lvl}} shape for both (ItemEnchantmentsComponent, confirmed
                     // via javap), just two different component ids (tools vs. enchanted books).
                     string componentName = key == "Enchantments" ? "minecraft:enchantments" : "minecraft:stored_enchantments";
-                    var levels = new CompoundTag(null);
-                    var j = 0;
-                    foreach (NbtTag ench in enchantments)
-                    {
-                        if (ench is CompoundTag ec && ec.Get<StringTag>("id")?.Value is { } enchId && ec.Get<ShortTag>("lvl")?.Value is { } lvl)
-                            levels[enchId] = new IntTag(null, lvl);
-                        else
-                            ctx.ReportUnknown($"{path}/tag/{key}[{j}]", ench);
-                        j++;
-                    }
-                    components[componentName] = new CompoundTag(null) { ["levels"] = levels };
+                    components[componentName] = new CompoundTag(null) { ["levels"] = ConvertEnchantmentsList(enchantments, $"{path}/tag/{key}", ctx) };
                     break;
                 }
                 case "display" when value is CompoundTag display:
                     ExtractDisplayComponents(display, components, leftover);
+                    break;
+                // Real 1.21.1 shape confirmed against the mojmap ResolvableProfile record/codec:
+                // {name: Optional<String>, id: Optional<UUID>, properties: List<Property>}. UUIDUtil.CODEC
+                // is Codec.INT_STREAM -- the UUID representation is unchanged from the old IntArray[4]
+                // Id field, no value transform needed. The old Properties compound is keyed by property
+                // name (almost always just "textures") mapping to a list of {Value, Signature} entries --
+                // ExtraCodecs.PROPERTY_MAP's list alternative is {name, value, signature}, so each old
+                // Properties.<key>[] entry becomes one {name: <key>, value, signature} list element.
+                case "SkullOwner" when value is CompoundTag skullOwner:
+                    components["minecraft:profile"] = ConvertSkullOwnerToProfile(skullOwner);
+                    break;
+                // Not gated on blockEntityTag.id == "minecraft:banner" -- see the matching comment in
+                // TryComponentizeSpecialCase; a real jacaranda boat's MoreBannerFeatures "Banner" entity
+                // field had BlockEntityTag: {Patterns: [...]} with no id field at all.
+                case "BlockEntityTag" when value is CompoundTag blockEntityTag &&
+                                            blockEntityTag.Get<ListTag>("Patterns") is { } patterns:
+                    components["minecraft:banner_patterns"] = ConvertBannerPatternsList(patterns, $"{path}/tag/BlockEntityTag", ctx);
                     break;
                 default:
                     leftover[key] = value;

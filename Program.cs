@@ -242,9 +242,10 @@ int RunWrite(string source, string output)
     Console.WriteLine("  - trinkets:trinkets -> Curios migration handles back/satchel/pouch/head; chest/cape and");
     Console.WriteLine("    other cardinal_components keys (pehkui:scale_data_types, showmeyourskin, ...) still untouched.");
     Console.WriteLine("  - No DataPacks repack to pack_format 48.");
-    Console.WriteLine("  - poi/ and every other world/data/*.dat file were copied through unvalidated -- no schema");
-    Console.WriteLine("    exists for them yet (entities/ and data/create_tracks.dat ARE now walked and validated,");
-    Console.WriteLine("    see Schemas.EntitySchema / Schemas.CreateTracksSchema).");
+    Console.WriteLine("  - command_storage_*.dat's own \"contents\" field stays deferred (arbitrary datapack-defined");
+    Console.WriteLine("    NBT by design) -- everything else under poi/ and world/data/*.dat IS now walked and");
+    Console.WriteLine("    validated (see Schemas.PoiSchema, Schemas.WorldDataSchemas, Schemas.EntitySchema,");
+    Console.WriteLine("    Schemas.CreateTracksSchema).");
     Console.WriteLine();
     Console.WriteLine("This is the experiment CLAUDE.md §5 has been flagging as needed: loading this on a real");
     Console.WriteLine("NeoForge 1.21.1 server with --forceUpgrade tells us what DFU actually does with the content");

@@ -52,7 +52,7 @@ public static class BannerSchemas
 
     private const string CeilingBannerBlockEntityId = "amendments:ceiling_banner";
 
-    private static bool IsStandingBannerName(string name, out string color)
+    internal static bool IsStandingBannerName(string name, out string color)
     {
         color = "";
         const string prefix = "minecraft:";
@@ -81,7 +81,7 @@ public static class BannerSchemas
     /// standing/wall banners keep the id "minecraft:banner" and are correctly left to DFU unchanged
     /// (their "Patterns" field is still PassThrough'd in <see cref="ChunkSchema.BlockEntity"/>).
     /// </summary>
-    private static readonly Dictionary<string, string> PatternIdMap = new()
+    internal static readonly Dictionary<string, string> PatternIdMap = new()
     {
         ["b"] = "minecraft:base",
         ["bl"] = "minecraft:square_bottom_left",
@@ -129,7 +129,7 @@ public static class BannerSchemas
     /// <summary>Vanilla's legacy numeric dye-color id (0-15) -&gt; lowercase DyeColor name, extracted
     /// verbatim from the real <c>BannerPatternFormatFix.fixColor</c> (same source as
     /// <see cref="PatternIdMap"/>).</summary>
-    private static string FixColor(int color) => color switch
+    internal static string FixColor(int color) => color switch
     {
         1 => "orange",
         2 => "magenta",

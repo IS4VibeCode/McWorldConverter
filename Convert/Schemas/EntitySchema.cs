@@ -71,9 +71,13 @@ public static class EntitySchema
             .Transform("Count", ItemComponentization.RenameCountToLowercaseInt)
             .PassThrough("Slot")
             .Substitute("id", Substitutions.BlockAndItemIds, "item ID needs target-existence check (§6.3, §4a)")
-            // Same Inmis/Scout container componentization as ItemSchemas.ItemStack -- see
-            // ItemComponentization's doc comment for why a plain Recurse isn't enough for these two.
-            .Transform("tag", ItemComponentization.DispatchItemTag)
+            // Unlike ItemSchemas.ItemStack (which leaves an ordinary item's "tag" to DFU except for the
+            // confirmed Inmis/Scout/etc. special cases), entity-embedded items always get fully
+            // componentized here -- confirmed real DFU gap specifically for this context: a boat's
+            // carried banner (MoreBannerFeatures) keeps tag.BlockEntityTag.Patterns in 1.20.1 shape
+            // after our own Phase 1 pass, and the patterns are lost on load per a live-test report. See
+            // DispatchEntityItemTag's own doc comment.
+            .Transform("tag", ItemComponentization.DispatchEntityItemTag)
             .Recurse("Stack", EntityItemStack)
             .Recurse("Item", EntityItemStack)
             .PassThrough("InDirection", "Angle", "Offset", "PrevPos", "PrevOffset", "InSegment", "Pos", "Locked");
@@ -223,8 +227,9 @@ public static class EntitySchema
                 "LastPoseTick",
                 // generic enabled flag; vanilla powder-snow freezing
                 "Enabled", "TicksFrozen",
-                // leash hitch / wander-target position compounds -- coordinates, no content IDs
-                "Leash", "WanderTarget",
+                // wander-target position compound -- coordinates, no content IDs. "Leash" handled
+                // separately below (Transform), not PassThrough -- see MigrateLeash's own doc comment.
+                "WanderTarget",
                 // minecart furnace fuel level and push force
                 "Fuel", "PushZ", "PushX",
                 // Create contraption seat/passenger tracking -- numeric/boolean state, no content IDs
@@ -301,6 +306,9 @@ public static class EntitySchema
             // [X,Y,Z] float list. Left unmigrated, ScaleData is simply unrecognized on target and the
             // NPC silently reverts to its default (1,1,1) scale -- the user's reported symptom.
             .Transform("ScaleData", MigrateScaleDataIntoModelData)
+            // Real vanilla Leashable rework -- see MigrateLeash's own doc comment. Confirmed via a real
+            // live-test report: some leashed mobs came back unleashed after conversion.
+            .Transform("Leash", MigrateLeash)
             .Defer("ForgeData", "legacy Forge compatibility data present in a Quilt world (unexpected -- needs research on origin/necessity, same concern as PlayerDataSchema's ForgeData)")
             // EasyNPC fields -- explicitly deferred per the user's own decision (CLAUDE.md §8: "As
             // for EasyNPC, let's ignore this for now"). Grouped here rather than researched in depth.
@@ -353,6 +361,45 @@ public static class EntitySchema
         };
         parent.Remove(key);
         ctx.ReportSubstituted(path, "ScaleData {X,Y,Z} (EasyNPC 5.x sibling field)", "ModelData.Root.Scale [X,Y,Z] (EasyNPC 6.x)");
+    }
+
+    /// <summary>
+    /// Real vanilla <c>Leashable</c> interface rework (confirmed against the real 1.21.1 mojmap source,
+    /// <c>Leashable.LEASH_TAG = "leash"</c>): the capital-<c>Leash</c> key is gone entirely, replaced by
+    /// lowercase <c>leash</c>, and the fence-post case reshapes from a <c>{X,Y,Z}</c> compound to a plain
+    /// <c>IntArrayTag[3]</c> (<c>NbtUtils.readBlockPos</c>'s real shape) -- the leashed-to-another-entity
+    /// case (<c>{UUID: &lt;uuid&gt;}</c>) is a pure key rename, no reshape, confirmed present in the real
+    /// 1.20.1 source too (<c>MobEntity.LEASH_KEY = "Leash"</c>, <c>putUuid("UUID", ...)</c>). Since the
+    /// real target game code checks for the new lowercase key specifically and never falls back to the
+    /// old capitalized one, leaving this to DFU (never verified, matching this project's own repeatedly-
+    /// confirmed "vanilla ≠ safe to assume" lesson) silently drops the leash on load -- confirmed by a
+    /// real live-test report: some leashed mobs came back unleashed after conversion.
+    /// </summary>
+    private static void MigrateLeash(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not CompoundTag leash)
+        {
+            ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        parent.Remove(key);
+
+        if (leash.Get<IntArrayTag>("UUID") is { } uuid)
+        {
+            parent["leash"] = new CompoundTag(null) { ["UUID"] = new IntArrayTag(null, (int[])uuid.Value.Clone()) };
+        }
+        else if (leash.Get<IntTag>("X") is { } x && leash.Get<IntTag>("Y") is { } y && leash.Get<IntTag>("Z") is { } z)
+        {
+            parent["leash"] = new IntArrayTag(null, [x.Value, y.Value, z.Value]);
+        }
+        else
+        {
+            ctx.ReportUnknown(path, leash);
+            return;
+        }
+
+        ctx.ReportSubstituted(path, "Leash {X,Y,Z} or {UUID} (1.20.1 shape)", "leash IntArray[3] or {UUID} (1.21.1 shape)");
     }
 
     /// <summary>A humanoid EasyNPC entity disguised via the 5.x "custom model" hack (<c>RenderData:

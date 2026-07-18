@@ -129,7 +129,10 @@ public static class ChunkSchema
             .Recurse("OutputItems", ItemSchemas.SizedItemsWrapper)
             .Recurse("InputInventory", ItemSchemas.SizedItemsWrapper)
             .Recurse("OutputInventory", ItemSchemas.SizedItemsWrapper)
-            .RecurseList("Enchantments", ItemSchemas.EnchantmentEntry) // e.g. an enchanter machine's configured enchantment
+            // A modded machine's own configured-enchantments field (e.g. createenchantablemachinery's
+            // enchantable drill/saw/mixer/etc.) -- real 1.21.1 shape confirmed via bytecode
+            // disassembly of that mod's own source/target jars, see DispatchBlockEntityEnchantments.
+            .Transform("Enchantments", ItemComponentization.DispatchBlockEntityEnchantments)
             // block-reference fields (same {Name, Properties} shape as a block palette entry) --
             // copycat/kinetic/skull mechanisms remembering which block they're disguised as/on
             .Recurse("Mimic", BlockPaletteEntry)

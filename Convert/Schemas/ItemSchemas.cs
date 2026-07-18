@@ -9,7 +9,6 @@ namespace McWorldConverter.Convert.Schemas;
 /// </summary>
 public static class ItemSchemas
 {
-    public static readonly CompoundSchema EnchantmentEntry = new("EnchantmentEntry");
     public static readonly CompoundSchema MobEffectEntry = new("MobEffectEntry");
 
     /// <summary>A second, distinct mob-effect-entry shape found under an item tag's "Effects" key --
@@ -54,10 +53,6 @@ public static class ItemSchemas
 
     static ItemSchemas()
     {
-        EnchantmentEntry
-            .PassThrough("lvl")
-            .Defer("id", "enchantment ID needs target-existence check (§6.3.4) -- data-driven, moddable");
-
         MobEffectEntry
             .PassThrough("Amplifier", "Duration", "Ambient", "ShowParticles", "ShowIcon")
             .Defer("Id", "legacy numeric effect id (pre-Flattening); prefer quilt:id when present (§6.3.4)")
@@ -124,8 +119,10 @@ public static class ItemSchemas
             .PassThrough("InDirection", "Angle", "Offset", "PrevPos", "PrevOffset", "InSegment", "Pos", "Locked");
 
         ItemTag
-            .RecurseList("Enchantments", EnchantmentEntry)
-            .RecurseList("StoredEnchantments", EnchantmentEntry)
+            // Enchantments/StoredEnchantments are no longer registered here -- ItemComponentization's
+            // TryComponentizeSpecialCase intercepts both keys structurally before this schema ever
+            // runs (real DFU gap confirmed for ordinary player-inventory items, not just entity-held
+            // ones), so this schema is never actually reached for a tag containing either key.
             .Defer("Potion", "potion type ID needs target-existence check (§6.3.4) -- data-driven, moddable")
             .RecurseList("CustomPotionEffects", MobEffectEntry)
             .Recurse("Trim", TrimEntry)

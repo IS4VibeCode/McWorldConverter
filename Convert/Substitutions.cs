@@ -102,6 +102,58 @@ public static class Substitutions
         ["farmersrespite:long_dandelion_tea"] = "farmersrespite:dandelion_tea_with_milk",
         ["farmersrespite:long_coffee"] = "farmersrespite:coffee_with_milk",
         ["farmersrespite:long_apple_cider"] = "farmersrespite:apple_cider_with_milk",
+
+        // Aurora's Decorations split amethyst/redstone/wall lanterns into a separate mod, Aurora's
+        // Lanterns, which ships its own registry-alias backward-compat layer
+        // (dev.lambdaurora.auroraslanterns.compat.AurorasDecoDataUpper) covering ground-placed
+        // amethyst_lantern/redstone_lantern, the shared wall-lantern block entity type, and
+        // wall-mounted vanilla/soul/amethyst lanterns -- none of those need a substitution here, their
+        // old ids keep resolving via that alias mechanism as long as Aurora's Lanterns is loaded.
+        //
+        // aurorasdeco:copper_sulfate_lantern itself did NOT move (still ours) -- but its wall-mounted
+        // variant gets swept up by Aurora's Lanterns' own generic "any LanternBlock in the registry"
+        // scan and re-registered under a NEW id, auroraslanterns:wall_lantern/aurorasdeco/copper_sulfate
+        // (their own id-generation scheme prefixes a foreign lantern's namespace into the path). Their
+        // own compat alias for this specific case has a real bug (confirmed via source read and a live
+        // world scan: 24 real placed blocks affected) -- it reconstructs the alias source as
+        // "aurorasdeco:wall_lantern/aurorasdeco/copper_sulfate" (doubling the namespace) instead of the
+        // real old id below, so it never fires. Reported to the mod author with a fix; substituting
+        // here too so we don't have to wait on it landing upstream.
+        ["aurorasdeco:wall_lantern/copper_sulfate"] = "auroraslanterns:wall_lantern/aurorasdeco/copper_sulfate",
+
+        // VANILLA id renames -- a fundamentally different reason from every entry above (which are all
+        // mod-side namespace/id changes). Confirmed via the real DataFixerUpper source itself
+        // (net/minecraft/util/datafix/DataFixers.java): every ItemRenameFix/BlockRenameFix registered at
+        // a schema whose DataVersion falls strictly between our source (3465) and target (3955) --
+        // checked exhaustively across that entire range (schema189/DV3564 through schema225/DV3945, the
+        // last schema in the whole file below 3955), not just spot-checked. Only these two exist in
+        // range. Normally DFU applies these automatically as part of the real target server's own
+        // upgrade -- but for any item we proactively componentize ourselves (ItemComponentization.cs),
+        // we write the FINAL 1.21.1 {id, count, components} shape directly, skipping the entire
+        // intermediate fixer chain DFU would otherwise walk through -- including these renames. A real
+        // user report ("a green shulker box's 61 scutes came back as minecraft:scute, not
+        // minecraft:turtle_scute") confirmed this: ItemRenameFix.create(schema199 /* DV 3800 */, "Rename
+        // scute item to turtle_scute", ...) never got a chance to run. Safe to apply unconditionally
+        // (not just inside componentized paths) since DFU's own fixer is a pure conditional rename --
+        // finding the id already renamed, it simply no-ops, so this can't double-apply or conflict.
+        ["minecraft:scute"] = "minecraft:turtle_scute",
+        // ItemRenameFix.create(schema197 /* DV 3692 */, "Rename grass item to short_grass", ...), paired
+        // with the identical BlockRenameFix at the same schema -- applies to both the item and the block
+        // palette/block-entity-reference id, both of which this same table is used for.
+        ["minecraft:grass"] = "minecraft:short_grass",
+    };
+
+    /// <summary>
+    /// The other half of the same Aurora's Lanterns compat gap as <see cref="BlockAndItemIds"/>'s
+    /// copper_sulfate_lantern entry, for the POI-type registry instead of blocks/items:
+    /// AurorasDecoDataUpper only aliases BLOCK/ITEM/BLOCK_ENTITY_TYPE, never POI_TYPE, so
+    /// aurorasdeco:amethyst_lantern's POI type (confirmed 48 real occurrences in a live world scan --
+    /// villager/zombie AI metadata for the "zombies avoid amethyst lanterns" behavior, not
+    /// player-visible content) has no alias at all on the target side.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> PoiTypeIds = new Dictionary<string, string>
+    {
+        ["aurorasdeco:amethyst_lantern"] = "auroraslanterns:amethyst_lantern",
     };
 
     /// <summary>
