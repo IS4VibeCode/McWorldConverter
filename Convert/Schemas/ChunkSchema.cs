@@ -171,6 +171,11 @@ public static class ChunkSchema
             // sibling "id" field, falling back to the original blanket defer for every other block
             // entity's own (unreviewed, differently-shaped) "Connections" field.
             .Transform("Connections", TrackGeometrySchemas.DispatchBlockEntityConnections)
+            // BlockPosFormatAndRenamesFix's addBlockEntityRules: minecraft:beehive's FlowerPos and
+            // minecraft:end_gateway's ExitPortal both rename+reshape {X,Y,Z} -> IntArray[3], same as
+            // the entity-level fields already fixed in EntitySchema (WanderTarget/HivePos/etc.).
+            .Transform("FlowerPos", EntitySchema.MigratePositionField("flower_pos"))
+            .Transform("ExitPortal", EntitySchema.MigratePositionField("exit_portal"))
             .Defer("ConnectedInput", "wraps a Controller position + Data payload -- not yet reviewed for ID content")
             .Defer("GroupedItems", "wraps a 'Grid' -- likely nested item data, not yet reviewed")
             .Defer("BogeyData", "train bogey cosmetic style -- BogeyStyle may be a data-driven registry ID")
@@ -233,14 +238,17 @@ public static class ChunkSchema
                 "PaperProgress", "Options", "DefaultYaw", "AmountPlaced", "FlyingBlocks", "Status",
                 "AmountToPlace", "RemainingFuel", "StackEnteredFrom", "FlowScore", "CoreActive",
                 "Goggles", "Infinite", "DisabledSpoutput", "FluidOverflow", "Lid",
-                // block-position references (Y/Z/X compounds) -- no content IDs, just coordinates
-                "Controller", "FlowerPos", "Breaking", "TargetTrack", "BoundLocation",
+                // block-position references (Y/Z/X compounds) -- no content IDs, just coordinates.
+                // "FlowerPos" (beehive)/"ExitPortal" (end_gateway) handled separately below (Transform),
+                // not PassThrough -- real BlockPosFormatAndRenamesFix rename+reshape into
+                // "flower_pos"/"exit_portal" IntArray[3] (see EntitySchema.MigratePositionField).
+                "Controller", "Breaking", "TargetTrack", "BoundLocation",
                 "TargetOffset", "LastPos", "AffectedAreaTo", "AffectedAreaFrom",
                 // vanilla furnace multi-slot cooking (post-1.20), copper oxidation, misc numeric/
                 // boolean/string-enum mechanism state discovered validating the full real world
                 "CookingTimes", "CookingTotalTimes", "NeedsSpeedUpdate", "waxed", "locked",
                 "rotation", "CountDown", "Cover", "Phase", "SkullOwner", "InitialOffset", "Color",
-                "Value", "NeedsUpdate", "Ticks", "Finished", "ExitPortal", "Age", "ExactTeleport",
+                "Value", "NeedsUpdate", "Ticks", "Finished", "Age", "ExactTeleport",
                 "Temperature", "FermentTimeTotal", "FermentTime", "Dye", "last_interacted_slot",
                 "TracksCreated", "RecipeIndex", "fuelLevel", "burnTimeRemaining", "Smoothing",
                 "LastGenerated", "QueueAssembly", "isSoul", "Overlay", "Power", "Activate",

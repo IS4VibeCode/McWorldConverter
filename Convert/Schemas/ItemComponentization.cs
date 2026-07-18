@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using NoNBT;
 using NoNBT.Tags;
 
@@ -210,17 +211,23 @@ public static class ItemComponentization
         // Id-gated fields from the same table (bucketed mobs, goat_horn's instrument, crossbow's
         // ChargedProjectiles, firework rocket/star) are dispatched separately, by id, from
         // DispatchItemTag/DispatchEntityItemTag directly -- see TryComponentizeIdGatedSpecialCase.
-        if (tag.ContainsKey("Enchantments") || tag.ContainsKey("StoredEnchantments") ||
-            tag.ContainsKey("Damage") || tag.ContainsKey("RepairCost") || tag.ContainsKey("Potion") ||
-            tag.ContainsKey("SkullOwner") || tag.ContainsKey("LodestonePos") || tag.ContainsKey("LodestoneDimension") ||
-            tag.ContainsKey("display") || tag.ContainsKey("CustomModelData") || tag.ContainsKey("Unbreakable") ||
-            tag.ContainsKey("EntityTag") || tag.ContainsKey("Trim") || tag.ContainsKey("AttributeModifiers") ||
-            tag.ContainsKey("pages"))
-        {
-            ConvertTagFieldsToComponents(tag, target, path, ctx);
-            target.Remove("tag");
-            return true;
-        }
+        //
+        // SIXTH CORRECTION, a real bug found while verifying an unrelated fix (map Decorations): this
+        // generic gate used to be the FIRST check in this function, ahead of every container/id-specific
+        // case below (shulker box, Inmis, Scout, sculk_transmitter, filled_map, banner, minecart
+        // contraption, schematic, bucketed mobs, goat_horn, crossbow, firework rocket/star, suspicious
+        // stew). Since it matches on "display" alone (the single most common trigger -- any named or
+        // dyed item), ANY container/special item that also happens to be named or dyed would short-circuit
+        // here and skip its own dedicated handling entirely, silently dumping its real container/component
+        // data into minecraft:custom_data instead. Confirmed real and severe: a real, previously-verified
+        // inmis:frayed_backpack (dyed, §6.5.29/§6.5.31's own test fixture, holding 4 real sculk
+        // transmitters) reproduced exactly this -- dyed_color converted correctly, but the ENTIRE
+        // Inventory (with all 4 transmitters, none of which got their own linked_pos treatment either)
+        // landed in custom_data instead of components["inmis:backpack"]. This never showed up as
+        // "Unknown" (nothing aborts a run over it) and "0 unknown" full-world runs gave false confidence.
+        // Moved to run LAST (see the bottom of this function), as the generic fallback for anything not
+        // matched by a more specific case first -- exactly the fail-closed-but-most-specific-wins
+        // ordering every other dispatch in this project already follows.
 
         // A shulker-box-shaped item (any of the 17 vanilla shulker box items) -- same DFU gap class as
         // banners: whatever vanilla fixer moves a shulker box's contents into components["minecraft:
@@ -349,6 +356,21 @@ public static class ItemComponentization
             return true;
         }
 
+        // Real fixItemStack: "if (is(suspicious_stew)) moveTagToComponent("effects", "minecraft:
+        // suspicious_stew_effects")" -- but that's only correct AFTER an earlier fixer
+        // (MobEffectIdFix.fixSuspiciousStewTag, confirmed via source) has already renamed the field from
+        // "Effects" to "effects" and reshaped {EffectId, EffectDuration} -> {id, duration}. Since our own
+        // componentization bypasses the whole DFU chain, both steps have to happen here, not just the
+        // move -- confirmed real via a full-world scan finding real suspicious stews still carrying the
+        // legacy "Effects"/EffectId/EffectDuration/quilt:effect_id shape (CLAUDE.md §6.3.4's own
+        // established finding that quilt:effect_id already gives the portable string id, same pattern as
+        // ActiveEffects/CustomPotionEffects elsewhere in this project).
+        if (id == "minecraft:suspicious_stew" && tag.Get<ListTag>("Effects") is { } stewEffects)
+        {
+            ComponentizeSuspiciousStew(target, tag, stewEffects, path, ctx);
+            return true;
+        }
+
         if (id == "minecraft:firework_star" && tag.Get<CompoundTag>("Explosion") is { } explosion)
         {
             target.Remove("tag");
@@ -363,6 +385,23 @@ public static class ItemComponentization
             if (fireworkLeftover.Count > 0) fireworkComponents["minecraft:custom_data"] = fireworkLeftover;
             target["components"] = fireworkComponents;
             ctx.ReportSubstituted(path, "tag.Explosion (1.20.1 shape)", "components[\"minecraft:firework_explosion\"] (1.21.1 shape)");
+            return true;
+        }
+
+        // The generic, id-agnostic fallback -- deliberately checked LAST, after every container/id-
+        // specific case above, per this function's own "SIXTH CORRECTION" comment. Fires whenever the
+        // tag has any field ConvertTagFieldsToComponents specifically knows how to convert, but only once
+        // nothing more specific already claimed this item.
+        if (tag.ContainsKey("Enchantments") || tag.ContainsKey("StoredEnchantments") ||
+            tag.ContainsKey("Damage") || tag.ContainsKey("RepairCost") || tag.ContainsKey("Potion") ||
+            tag.ContainsKey("SkullOwner") || tag.ContainsKey("LodestonePos") || tag.ContainsKey("LodestoneDimension") ||
+            tag.ContainsKey("display") || tag.ContainsKey("CustomModelData") || tag.ContainsKey("Unbreakable") ||
+            tag.ContainsKey("EntityTag") || tag.ContainsKey("Trim") || tag.ContainsKey("AttributeModifiers") ||
+            tag.ContainsKey("pages") || tag.ContainsKey("CanDestroy") || tag.ContainsKey("CanPlaceOn") ||
+            tag.ContainsKey("HideFlags"))
+        {
+            ConvertTagFieldsToComponents(tag, target, path, ctx);
+            target.Remove("tag");
             return true;
         }
 
@@ -418,6 +457,54 @@ public static class ItemComponentization
     /// in <c>minecraft:fireworks</c>. Confirmed real content: real firework_rocket items with
     /// Fireworks.Flight set, previously left in 1.20.1 shape.
     /// </summary>
+    /// <summary>
+    /// Real vanilla behavior, but stitched together from TWO separate real fixers rather than one:
+    /// <c>MobEffectIdFix.fixSuspiciousStewTag</c> (an EARLIER fixer, confirmed via source) renames
+    /// <c>Effects</c> (Byte/Int <c>EffectDuration</c>/<c>EffectId</c> pairs, the legacy pre-1.20.5 shape --
+    /// same field names as <see cref="ItemSchemas.AltMobEffectEntry"/>'s existing Defer registration) to
+    /// <c>effects</c> with each entry becoming <c>{id, duration}</c>, THEN
+    /// <c>ItemStackComponentizationFix.fixItemStack</c> moves that already-renamed field to
+    /// <c>minecraft:suspicious_stew_effects</c>. Since our componentization bypasses the whole chain, both
+    /// steps happen here. <c>id</c> comes from <c>quilt:effect_id</c> when present (matching this world's
+    /// own established pattern, CLAUDE.md §6.3.4 -- Quilt stamps a portable string id alongside the legacy
+    /// numeric one on every mob-effect-shaped compound found in this world so far) -- an entry with
+    /// neither is reported Unknown rather than guessed at via the legacy numeric ID_MAP table, which this
+    /// project has never needed to port.
+    /// </summary>
+    private static void ComponentizeSuspiciousStew(CompoundTag parent, CompoundTag tag, ListTag oldEffects, string path, ConversionContext ctx)
+    {
+        var newEffects = new ListTag(null, NbtTagType.Compound);
+        foreach (NbtTag effect in oldEffects)
+        {
+            if (effect is not CompoundTag effectCompound) continue;
+            if (effectCompound.Get<StringTag>("quilt:effect_id") is not { } effectId)
+            {
+                ctx.ReportUnknown($"{path}/tag/Effects[]", effect);
+                continue;
+            }
+            int duration = effectCompound.Get<IntTag>("EffectDuration")?.Value ?? 0;
+            newEffects.Add(new CompoundTag(null)
+            {
+                ["id"] = new StringTag(null, effectId.Value),
+                ["duration"] = new IntTag(null, duration),
+            });
+        }
+
+        var components = new CompoundTag(null) { ["minecraft:suspicious_stew_effects"] = newEffects };
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k == "Effects") continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.Effects (1.20.1 shape)", "components[\"minecraft:suspicious_stew_effects\"] (1.21.1 shape)");
+    }
+
     private static void ComponentizeFireworkRocket(CompoundTag parent, CompoundTag tag, CompoundTag fireworks, string path, ConversionContext ctx)
     {
         var explosions = new ListTag(null, NbtTagType.Compound);
@@ -667,6 +754,16 @@ public static class ItemComponentization
         {
             if (k == "map") continue;
             if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover, "minecraft:filled_map"); continue; }
+            // Real fixMapDecoration/fixItemStack: Decorations (a list) -> minecraft:map_decorations, a
+            // MAP keyed by each decoration's own "id" string (not a list) -- confirmed real content (real
+            // explorer-map treasure/village markers found in the world). Gated on non-empty, matching the
+            // real fixer's own "if (!map.isEmpty())" check.
+            if (k == "Decorations" && v is ListTag decorations)
+            {
+                CompoundTag mapDecorations = ConvertMapDecorations(decorations);
+                if (mapDecorations.Count > 0) components["minecraft:map_decorations"] = mapDecorations;
+                continue;
+            }
             leftover[k] = v;
         }
 
@@ -676,6 +773,52 @@ public static class ItemComponentization
         parent["components"] = components;
         ctx.ReportSubstituted(path, "tag.map (1.20.1 shape)", "components[\"minecraft:map_id\"] (1.21.1 shape)");
     }
+
+    /// <summary>
+    /// Real vanilla <c>fixMapDecoration</c>/<c>fixMapDecorationType</c>, confirmed via source: each
+    /// decoration's own numeric <c>type</c> becomes a string enum id (a fixed 34-entry table, "player" as
+    /// the default/fallback for anything unrecognized -- confirmed this matches vanilla's own default
+    /// case, not a gap in this port), <c>rot</c> -&gt; <c>rotation</c>, <c>x</c>/<c>z</c> straight renamed.
+    /// The decoration's own <c>id</c> string field (defaulting to "" if absent, matching the real fixer)
+    /// becomes the MAP KEY rather than a field inside the value -- real <c>Collectors.toMap</c> keeps the
+    /// first entry on a colliding key, matched here by only inserting when the key is not already present.
+    /// </summary>
+    private static CompoundTag ConvertMapDecorations(ListTag oldDecorations)
+    {
+        var result = new CompoundTag(null);
+        foreach (NbtTag entry in oldDecorations)
+        {
+            if (entry is not CompoundTag decoration) continue;
+            string id = decoration.Get<StringTag>("id")?.Value ?? "";
+            if (result.ContainsKey(id)) continue;
+
+            int type = decoration.Get<ByteTag>("type")?.Value ?? decoration.Get<IntTag>("type")?.Value ?? 0;
+            double x = decoration.Get<DoubleTag>("x")?.Value ?? 0.0;
+            double z = decoration.Get<DoubleTag>("z")?.Value ?? 0.0;
+            float rotation = (float)(decoration.Get<DoubleTag>("rot")?.Value ?? 0.0);
+
+            result[id] = new CompoundTag(null)
+            {
+                ["type"] = new StringTag(null, MapDecorationTypeNames.TryGetValue(type, out string? name) ? name : "player"),
+                ["x"] = new DoubleTag(null, x),
+                ["z"] = new DoubleTag(null, z),
+                ["rotation"] = new FloatTag(null, rotation),
+            };
+        }
+        return result;
+    }
+
+    private static readonly IReadOnlyDictionary<int, string> MapDecorationTypeNames = new Dictionary<int, string>
+    {
+        [1] = "frame", [2] = "red_marker", [3] = "blue_marker", [4] = "target_x", [5] = "target_point",
+        [6] = "player_off_map", [7] = "player_off_limits", [8] = "mansion", [9] = "monument",
+        [10] = "banner_white", [11] = "banner_orange", [12] = "banner_magenta", [13] = "banner_light_blue",
+        [14] = "banner_yellow", [15] = "banner_lime", [16] = "banner_pink", [17] = "banner_gray",
+        [18] = "banner_light_gray", [19] = "banner_cyan", [20] = "banner_purple", [21] = "banner_blue",
+        [22] = "banner_brown", [23] = "banner_green", [24] = "banner_red", [25] = "banner_black",
+        [26] = "red_x", [27] = "village_desert", [28] = "village_plains", [29] = "village_savanna",
+        [30] = "village_snowy", [31] = "village_taiga", [32] = "jungle_temple", [33] = "swamp_hut",
+    };
 
     /// <summary>
     /// Converts a legacy <c>Patterns: [{Pattern: String, Color: Int}]</c> list (a banner block entity's
@@ -757,10 +900,40 @@ public static class ItemComponentization
     /// a flat list. Any other sibling field on the old SkullOwner compound (unconfirmed to occur in
     /// practice) is dropped rather than guessed at, since ResolvableProfile has no equivalent slot for it.
     /// </summary>
-    private static CompoundTag ConvertSkullOwnerToProfile(CompoundTag skullOwner)
+    /// <summary>
+    /// Real vanilla <c>isValidPlayerName</c>: at most 16 chars, and every char must be in (32, 127) --
+    /// i.e. no control characters and no non-ASCII. A name failing this check is dropped entirely by the
+    /// real fixer (not substituted or preserved elsewhere), matching vanilla's own behavior for
+    /// malformed/legacy skull-owner names.
+    /// </summary>
+    private static bool IsValidPlayerName(string name)
     {
+        if (name.Length > 16) return false;
+        foreach (char c in name)
+        {
+            if (c <= 32 || c >= 127) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Real vanilla <c>fixProfile</c> also handles a bare-string SkullOwner (just the player name, no
+    /// Id/Properties) -- confirmed real shape, distinct from the far more common compound form. Produces
+    /// <c>{name}</c> if the string passes <see cref="IsValidPlayerName"/>, else an empty profile (vanilla
+    /// itself discards an invalid name here, not something this project is choosing to drop).
+    /// </summary>
+    private static CompoundTag ConvertSkullOwnerToProfile(NbtTag skullOwnerTag)
+    {
+        if (skullOwnerTag is StringTag bareName)
+        {
+            return IsValidPlayerName(bareName.Value)
+                ? new CompoundTag(null) { ["name"] = new StringTag(null, bareName.Value) }
+                : new CompoundTag(null);
+        }
+        if (skullOwnerTag is not CompoundTag skullOwner) return new CompoundTag(null);
+
         var profile = new CompoundTag(null);
-        if (skullOwner.Get<StringTag>("Name") is { } name) profile["name"] = new StringTag(null, name.Value);
+        if (skullOwner.Get<StringTag>("Name") is { } name && IsValidPlayerName(name.Value)) profile["name"] = new StringTag(null, name.Value);
         if (skullOwner.Get<IntArrayTag>("Id") is { } id) profile["id"] = new IntArrayTag(null, id.Value);
 
         if (skullOwner.Get<CompoundTag>("Properties") is { } oldProperties)
@@ -1223,6 +1396,18 @@ public static class ItemComponentization
         return null;
     }
 
+    /// <summary>
+    /// Matches the real <c>ComponentDataFixUtils.createTranslatableComponent</c>: a bare translation-key
+    /// string becomes a serialized JSON text component <c>{"translate": "&lt;key&gt;"}</c> -- the same
+    /// on-disk shape every other component-stored text (custom_name, item_name, lore entries) already
+    /// uses in this codebase (a raw JSON string, not a parsed/typed representation).
+    /// </summary>
+    private static string SerializeTranslatableComponent(string translationKey)
+    {
+        var obj = new JsonObject { ["translate"] = translationKey };
+        return obj.ToJsonString();
+    }
+
     private static void ExtractDisplayComponents(CompoundTag display, CompoundTag components, CompoundTag leftover, string? itemId = null)
     {
         var displayLeftover = new CompoundTag(null);
@@ -1248,6 +1433,20 @@ public static class ItemComponentization
                 }
                 case "Lore" when v is ListTag lore:
                     components["minecraft:lore"] = lore;
+                    break;
+                // Real fixDisplay: LocName (a bare translation-key string) becomes a translatable text
+                // component moved to minecraft:item_name -- distinct from the ominous-banner/explorer-map
+                // case above, which upgrades an existing serialized-JSON "Name" only for known translation
+                // keys. LocName was always a translation key by design (that's the field's whole purpose),
+                // so this unconditionally serializes {"translate": <value>} rather than checking against
+                // VanillaGeneratedItemNamesByItemId.
+                case "LocName" when v is StringTag locName:
+                    components["minecraft:item_name"] = new StringTag(null, SerializeTranslatableComponent(locName.Value));
+                    break;
+                // Real fixDisplay: filled_map's own display.MapColor is a bare move to minecraft:map_color,
+                // unconditional on item id match (gated by the caller passing itemId == "minecraft:filled_map").
+                case "MapColor" when itemId == "minecraft:filled_map":
+                    components["minecraft:map_color"] = v;
                     break;
                 default:
                     displayLeftover[k] = v;
@@ -1390,6 +1589,64 @@ public static class ItemComponentization
     }
 
     /// <summary>
+    /// Real vanilla <c>fixBlockStatePredicate</c>, confirmed via source: parses a legacy block-predicate
+    /// string of the form <c>"modid:block[prop1=val1,prop2=val2]{nbt...}"</c> (the <c>[...]</c> property
+    /// list and the <c>{...}</c> nbt suffix are both optional) into
+    /// <c>{blocks: "modid:block", state?: {prop: "val", ...}, nbt?: "{nbt...}"}</c>. Char-code-exact port
+    /// of the real algorithm (indices of the first <c>[</c>/<c>{</c>/<c>]</c>/<c>}</c>, not a regex) so
+    /// edge cases (e.g. a block id with no properties and no nbt) behave identically.
+    /// </summary>
+    private static CompoundTag ParseBlockStatePredicate(string predicate)
+    {
+        int openBracket = predicate.IndexOf('[');
+        int openBrace = predicate.IndexOf('{');
+        int end = predicate.Length;
+        if (openBracket != -1) end = openBracket;
+        if (openBrace != -1) end = Math.Min(end, openBrace);
+
+        var result = new CompoundTag(null) { ["blocks"] = new StringTag(null, predicate[..end].Trim()) };
+
+        int closeBracket = predicate.IndexOf(']');
+        if (openBracket != -1 && closeBracket != -1)
+        {
+            var state = new CompoundTag(null);
+            foreach (string prop in predicate[(openBracket + 1)..closeBracket].Split(','))
+            {
+                int eq = prop.IndexOf('=');
+                if (eq != -1) state[prop[..eq].Trim()] = new StringTag(null, prop[(eq + 1)..].Trim());
+            }
+            result["state"] = state;
+        }
+
+        int closeBrace = predicate.IndexOf('}');
+        if (openBrace != -1 && closeBrace != -1)
+        {
+            result["nbt"] = new StringTag(null, predicate[openBrace..(closeBrace + 1)]);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Real vanilla <c>fixBlockStatePredicates</c>: CanDestroy/CanPlaceOn (each a list of legacy
+    /// predicate strings) become <c>{predicates: [...], show_in_tooltip?: false}</c> --
+    /// <c>minecraft:can_break</c>/<c>minecraft:can_place_on</c> respectively. A non-string list element
+    /// (shouldn't occur in practice, but the real fixer tolerates it via <c>DataFixUtils.orElse</c>) is
+    /// passed through as-is rather than dropped.
+    /// </summary>
+    private static CompoundTag ConvertBlockStatePredicates(ListTag oldPredicates, bool hideInTooltip)
+    {
+        var predicates = new ListTag(null, NbtTagType.Compound);
+        foreach (NbtTag entry in oldPredicates)
+        {
+            predicates.Add(entry is StringTag s ? ParseBlockStatePredicate(s.Value) : entry);
+        }
+        var result = new CompoundTag(null) { ["predicates"] = predicates };
+        if (hideInTooltip) result["show_in_tooltip"] = new ByteTag(null, 0);
+        return result;
+    }
+
+    /// <summary>
     /// Real vanilla <c>fixWritableBook</c>/<c>fixWrittenBook</c>/<c>fixBookPages</c>, confirmed via
     /// source. Both book types share "pages" (a list of raw JSON text strings), reshaped into a list of
     /// <c>{raw, filtered}</c> compounds -- "filtered" only present when a matching <c>filtered_pages</c>
@@ -1452,6 +1709,15 @@ public static class ItemComponentization
         var components = new CompoundTag(null);
         var leftover = new CompoundTag(null);
 
+        // Real fixItemStack: "int i = p_332167_.removeTag("HideFlags").asInt(0);" -- a single bitmask
+        // consumed by several unrelated fields below (each bit controls that field's own
+        // show_in_tooltip, PLUS bit 32 independently also adds a standalone hide_additional_tooltip
+        // component). Read once here as a pre-pass, same pattern as the Lodestone/Potion pre-passes
+        // above, since -- unlike those -- this one doesn't produce its own component at all, only
+        // modifies several others'.
+        int hideFlags = tag.Get<IntTag>("HideFlags")?.Value ?? 0;
+        if ((hideFlags & 32) != 0) components["minecraft:hide_additional_tooltip"] = new CompoundTag(null);
+
         // A lodestone compass -- confirmed via the real DFU source (ItemStackComponentizationFix.
         // fixLodestoneTracker + BlockPosFormatAndRenamesFix's compass-specific LodestonePos reshape):
         // three sibling top-level tag fields (LodestonePos, LodestoneDimension, LodestoneTracked) fold
@@ -1491,6 +1757,7 @@ public static class ItemComponentization
             {
                 case "LodestonePos" or "LodestoneDimension" or "LodestoneTracked" when components.ContainsKey("minecraft:lodestone_tracker"):
                 case "Potion" or "CustomPotionColor" or "custom_potion_effects" or "CustomPotionEffects" when components.ContainsKey("minecraft:potion_contents"):
+                case "HideFlags": // consumed into the hideFlags pre-pass above, not stored anywhere itself
                     break; // already folded into the component above
                 case "Damage" when value is IntTag damage:
                     components["minecraft:damage"] = new IntTag(null, damage.Value);
@@ -1502,8 +1769,12 @@ public static class ItemComponentization
                     components["minecraft:custom_model_data"] = new IntTag(null, customModelData.Value);
                     break;
                 case "Unbreakable":
-                    components["minecraft:unbreakable"] = new CompoundTag(null);
+                {
+                    var unbreakable = new CompoundTag(null);
+                    if ((hideFlags & 4) != 0) unbreakable["show_in_tooltip"] = new ByteTag(null, 0);
+                    components["minecraft:unbreakable"] = unbreakable;
                     break;
+                }
                 case "EntityTag" when value is CompoundTag entityTag:
                     // Real fixItemStack: a bare move, no reshaping (moveTagToComponent("EntityTag",
                     // "minecraft:entity_data")) -- the entity data inside keeps its own 1.20.1 shape,
@@ -1515,11 +1786,28 @@ public static class ItemComponentization
                     // Real fixItemStack: a bare move (removeTag("Trim")...setComponent("minecraft:trim",
                     // ...)), no reshaping of the material/pattern ids inside -- those still need the
                     // same target-existence check as everywhere else in this project (CLAUDE.md §6.3.4),
-                    // unbuilt regardless of which path an item reaches this field through.
+                    // unbuilt regardless of which path an item reaches this field through. Real fixItemStack
+                    // adds show_in_tooltip:false when HideFlags bit 128 is set.
+                    if ((hideFlags & 128) != 0) trim["show_in_tooltip"] = new ByteTag(null, 0);
                     components["minecraft:trim"] = trim;
                     break;
                 case "AttributeModifiers" when value is ListTag attributeModifiers:
-                    components["minecraft:attribute_modifiers"] = new CompoundTag(null) { ["modifiers"] = ConvertAttributeModifiersList(attributeModifiers) };
+                {
+                    var attributeModifiersComponent = new CompoundTag(null) { ["modifiers"] = ConvertAttributeModifiersList(attributeModifiers) };
+                    if ((hideFlags & 2) != 0) attributeModifiersComponent["show_in_tooltip"] = new ByteTag(null, 0);
+                    components["minecraft:attribute_modifiers"] = attributeModifiersComponent;
+                    break;
+                }
+                // Real fixAdventureModeChecks/fixBlockStatePredicates/fixBlockStatePredicate: each of
+                // CanDestroy/CanPlaceOn is a list of legacy block-predicate strings
+                // ("modid:block[prop=val]{nbt}", any part optional) converted to
+                // {predicates: [{blocks, state?, nbt?}, ...], show_in_tooltip?} -- HideFlags bit 8 for
+                // CanDestroy, bit 16 for CanPlaceOn.
+                case "CanDestroy" when value is ListTag canDestroy:
+                    components["minecraft:can_break"] = ConvertBlockStatePredicates(canDestroy, (hideFlags & 8) != 0);
+                    break;
+                case "CanPlaceOn" when value is ListTag canPlaceOn:
+                    components["minecraft:can_place_on"] = ConvertBlockStatePredicates(canPlaceOn, (hideFlags & 16) != 0);
                     break;
                 case "pages" when value is ListTag:
                     // writable_book vs. written_book both key off this same field name but produce
@@ -1532,8 +1820,14 @@ public static class ItemComponentization
                 {
                     // Same {levels: {<id>: lvl}} shape for both (ItemEnchantmentsComponent, confirmed
                     // via javap), just two different component ids (tools vs. enchanted books).
+                    // HideFlags bit 1 gates Enchantments' own show_in_tooltip; bit 32 gates
+                    // StoredEnchantments' (the same bit that also independently adds a standalone
+                    // hide_additional_tooltip component above -- real fixItemStack applies both).
                     string componentName = key == "Enchantments" ? "minecraft:enchantments" : "minecraft:stored_enchantments";
-                    components[componentName] = new CompoundTag(null) { ["levels"] = ConvertEnchantmentsList(enchantments, $"{path}/tag/{key}", ctx) };
+                    int hideBit = key == "Enchantments" ? 1 : 32;
+                    var enchantmentsComponent = new CompoundTag(null) { ["levels"] = ConvertEnchantmentsList(enchantments, $"{path}/tag/{key}", ctx) };
+                    if ((hideFlags & hideBit) != 0) enchantmentsComponent["show_in_tooltip"] = new ByteTag(null, 0);
+                    components[componentName] = enchantmentsComponent;
                     break;
                 }
                 case "display" when value is CompoundTag display:
@@ -1551,8 +1845,10 @@ public static class ItemComponentization
                 // name (almost always just "textures") mapping to a list of {Value, Signature} entries --
                 // ExtraCodecs.PROPERTY_MAP's list alternative is {name, value, signature}, so each old
                 // Properties.<key>[] entry becomes one {name: <key>, value, signature} list element.
-                case "SkullOwner" when value is CompoundTag skullOwner:
-                    components["minecraft:profile"] = ConvertSkullOwnerToProfile(skullOwner);
+                case "SkullOwner" when value is CompoundTag or StringTag:
+                    // Real fixProfile also accepts a bare-string SkullOwner (just the player name, no
+                    // Id/Properties) -- see ConvertSkullOwnerToProfile's own doc comment.
+                    components["minecraft:profile"] = ConvertSkullOwnerToProfile(value);
                     break;
                 // Not gated on blockEntityTag.id == "minecraft:banner" -- see the matching comment in
                 // TryComponentizeSpecialCase; a real jacaranda boat's MoreBannerFeatures "Banner" entity

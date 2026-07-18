@@ -442,7 +442,7 @@ public static class EntitySchema
     /// never independently confirmed present but are built from the same real source regardless, same
     /// standing as MigrateLeash's own fence-post case.
     /// </summary>
-    private static MutatingKeyHandler MigratePositionField(string newKey) => (parent, key, path, ctx) =>
+    public static MutatingKeyHandler MigratePositionField(string newKey) => (parent, key, path, ctx) =>
     {
         if (parent[key] is not CompoundTag pos ||
             pos.Get<IntTag>("X") is not { } x || pos.Get<IntTag>("Y") is not { } y || pos.Get<IntTag>("Z") is not { } z)
