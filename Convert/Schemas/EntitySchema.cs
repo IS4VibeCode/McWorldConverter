@@ -262,13 +262,25 @@ public static class EntitySchema
             .RecurseList("Attributes", PlayerDataSchema.AttributeEntry)
             .RecurseList("ArmorItems", EntityItemStack)
             .RecurseList("HandItems", EntityItemStack)
-            .RecurseList("Items", EntityItemStack) // sniffer chest inventory, cart cargo, chest minecart/boat, etc.
+            // sniffer chest inventory, cart cargo, chest minecart/boat, etc. -- entity-id-gated inside
+            // the handler for the chested-horse-family slot shift, see MigrateItemsList's own doc
+            // comment (real vanilla ChestedHorsesInventoryZeroIndexingFix, confirmed via source).
+            .Transform("Items", MigrateItemsList)
             .RecurseList("Inventory", EntityItemStack) // horse/llama/villager chest inventory
             .Recurse("Item", EntityItemStack) // single-stack entities: dropped minecraft:item, item frames
             .Recurse("item", EntityItemStack) // lowercase variant, same as ItemSchemas.ItemStack's own lowercase tolerance
+            // A stuck/flying tipped arrow's own top-level Potion field -- see MigrateArrowPotionToItem's
+            // own doc comment. Real vanilla TippedArrowPotionToItemFix, confirmed via source.
+            .Transform("Potion", MigrateArrowPotionToItem)
             .Recurse("SaddleItem", EntityItemStack) // pig/strider saddle
-            .Recurse("DecorItem", EntityItemStack) // decorated-pot / hanging decoration item
-            .Recurse("ArmorItem", EntityItemStack) // wither-skeleton-style single armor piece
+            // DecorItem/ArmorItem are shared field names across unrelated mob families: llama/
+            // trader_llama's carpet ("DecorItem") and horse's own equipped armor ("ArmorItem") both
+            // rename to a new shared "body_armor_item" field on 1.21.1 (real HorseBodyArmorItemFix,
+            // confirmed via source -- see MigrateBodyArmorItem's own doc comment), but a wither
+            // skeleton's own "ArmorItem" or a decorated pot's own "DecorItem" do NOT rename (no such
+            // fixer registered for those entity types) -- entity-id-gated inside the shared handler.
+            .Transform("DecorItem", MigrateBodyArmorItem)
+            .Transform("ArmorItem", MigrateBodyArmorItem)
             .Recurse("Banner", EntityItemStack) // captured banner carried by an illager/raid captain
             .Recurse("Trident", EntityItemStack) // thrown trident's own item stack
             .Recurse("FireworksItem", EntityItemStack) // firework rocket entity's own item stack
@@ -400,6 +412,133 @@ public static class EntitySchema
         }
 
         ctx.ReportSubstituted(path, "Leash {X,Y,Z} or {UUID} (1.20.1 shape)", "leash IntArray[3] or {UUID} (1.21.1 shape)");
+    }
+
+    /// <summary>
+    /// A stuck/flying tipped-arrow <c>minecraft:arrow</c> entity's own top-level <c>Potion</c>/
+    /// <c>custom_potion_effects</c>/<c>Color</c> fields (confirmed via the real
+    /// <c>TippedArrowPotionToItemFix</c> source) need folding into a nested <c>item</c> field --
+    /// <c>{id: "minecraft:tipped_arrow", Count: 1b, tag: {Potion, custom_potion_effects,
+    /// CustomPotionColor}}</c> -- which the existing <c>"item"</c>/EntityItemStack registration on this
+    /// same schema then finishes componentizing (Potion is already a known ConvertTagFieldsToComponents
+    /// case). Not found in any real occurrence checked so far (10 real minecraft:arrow entities
+    /// sampled, all plain, un-tipped) -- built from the confirmed real source, same as MigrateLeash,
+    /// not live-verified against real tipped-arrow-entity content. Deliberately narrow: only fires on
+    /// "Potion" specifically (the dominant case per the fixer's own name), not on the theoretical
+    /// custom_potion_effects-without-Potion edge case.
+    /// </summary>
+    private static void MigrateArrowPotionToItem(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        var itemTag = new CompoundTag(null) { [key] = parent[key] };
+        parent.Remove(key);
+
+        if (parent.Get<ListTag>("custom_potion_effects") is { } effects)
+        {
+            itemTag["custom_potion_effects"] = effects;
+            parent.Remove("custom_potion_effects");
+        }
+        if (parent.Get<IntTag>("Color") is { } color)
+        {
+            itemTag["CustomPotionColor"] = color;
+            parent.Remove("Color");
+        }
+
+        var item = new CompoundTag(null)
+        {
+            ["id"] = new StringTag(null, "minecraft:tipped_arrow"),
+            ["Count"] = new ByteTag(null, 1),
+            ["tag"] = itemTag,
+        };
+        parent["item"] = item;
+        EntityItemStack.Apply(item, $"{path}/../item", ctx);
+
+        ctx.ReportSubstituted(path, "Potion/custom_potion_effects/Color (1.20.1 arrow-entity shape)", "item.tag.{Potion,custom_potion_effects,CustomPotionColor} (1.21.1 nested item shape)");
+    }
+
+    /// <summary>
+    /// Real vanilla <c>HorseBodyArmorItemFix</c>, confirmed via source, registered three times (once
+    /// per mob family): <c>minecraft:horse</c>'s own <c>ArmorItem</c> field and
+    /// <c>minecraft:llama</c>/<c>minecraft:trader_llama</c>'s own <c>DecorItem</c> field (their carpet)
+    /// both rename to a new shared <c>body_armor_item</c> field, gaining a sibling
+    /// <c>body_armor_drop_chance: 2.0f</c>. Only for the horse case, the fixer ALSO zeroes
+    /// <c>ArmorItems[2]</c>/<c>ArmorDropChances[2]</c> (a real, redundant leftover slot horses
+    /// previously duplicated body armor into) -- confirmed the real fixer's own
+    /// <c>clearArmorItems</c> flag is true only for horse, not llama/trader_llama.
+    /// <para/>
+    /// Entity-id-gated because both field names are reused, unrenamed, by unrelated mob families:
+    /// a wither skeleton's own "ArmorItem" and a decorated pot's own "DecorItem" have no matching real
+    /// DFU fixer and keep their old field name -- only the item's own content still gets processed via
+    /// EntityItemStack in that case, matching this schema's previous plain Recurse behavior.
+    /// <para/>
+    /// Not found in any real occurrence checked so far (10 real horses, 15 real llamas sampled, none
+    /// with actual equipped body armor/carpet) -- built from the confirmed real source, not
+    /// live-verified against real content, same as MigrateLeash/MigrateArrowPotionToItem.
+    /// </summary>
+    private static void MigrateBodyArmorItem(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        string? id = parent.Get<StringTag>("id")?.Value;
+        bool isHorse = key == "ArmorItem" && id == "minecraft:horse";
+        bool isLlama = key == "DecorItem" && (id == "minecraft:llama" || id == "minecraft:trader_llama");
+
+        if (!isHorse && !isLlama)
+        {
+            // Not a mob family this rename applies to (e.g. wither skeleton's own ArmorItem, a
+            // decorated pot's own DecorItem) -- keep the old field name, just process the item's own
+            // content, matching this schema's previous plain Recurse("ArmorItem"/"DecorItem", ...).
+            if (parent[key] is CompoundTag item) EntityItemStack.Apply(item, path, ctx);
+            else ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        NbtTag value = parent[key];
+        parent.Remove(key);
+        if (value is CompoundTag itemCompound) EntityItemStack.Apply(itemCompound, $"{path}/../body_armor_item", ctx);
+        parent["body_armor_item"] = value;
+        parent["body_armor_drop_chance"] = new FloatTag(null, 2.0f);
+
+        if (isHorse)
+        {
+            if (parent.Get<ListTag>("ArmorItems") is { Count: > 2 } armorItems) armorItems[2] = new CompoundTag(null);
+            if (parent.Get<ListTag>("ArmorDropChances") is { Count: > 2 } armorDropChances) armorDropChances[2] = new FloatTag(null, 0.085f);
+        }
+
+        ctx.ReportSubstituted(path, $"{key} (1.20.1 shape)", "body_armor_item + body_armor_drop_chance (1.21.1 shape)");
+    }
+
+    private static readonly HashSet<string> ChestedHorseFamilyEntityIds =
+    [
+        "minecraft:llama", "minecraft:trader_llama", "minecraft:mule", "minecraft:donkey",
+    ];
+
+    /// <summary>
+    /// Real vanilla <c>ChestedHorsesInventoryZeroIndexingFix</c>, confirmed via source: llama/
+    /// trader_llama/mule/donkey's own chest "Items" list used slots starting at 2 in 1.20.1 (slots 0/1
+    /// reserved for saddle/equipment), each element's <c>Slot -= 2</c> on 1.21.1 so chest contents start
+    /// at 0. Not applying this is a real item-loss risk, not just cosmetic -- a stale too-high Slot
+    /// value could land outside the target's real container size. Entity-id-gated: sniffers, chest
+    /// minecarts/boats, and every other real user of the shared "Items" key are NOT part of this fixer
+    /// (confirmed via source -- only these four entity types) and keep their Slot values unchanged.
+    /// <para/>
+    /// Not found in any real occurrence checked so far -- built from the confirmed real source, not
+    /// live-verified against real content, same as MigrateLeash/MigrateBodyArmorItem.
+    /// </summary>
+    private static void MigrateItemsList(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not ListTag items) { ctx.ReportUnknown(path, parent[key]); return; }
+
+        bool isChestedHorseFamily = parent.Get<StringTag>("id")?.Value is { } id && ChestedHorseFamilyEntityIds.Contains(id);
+
+        int i = 0;
+        foreach (NbtTag entry in items)
+        {
+            if (isChestedHorseFamily && entry is CompoundTag entryCompound && entryCompound.Get<ByteTag>("Slot") is { } slot)
+                entryCompound["Slot"] = new ByteTag(null, (byte)(slot.Value - 2));
+            if (entry is CompoundTag itemCompound) EntityItemStack.Apply(itemCompound, $"{path}[{i}]", ctx);
+            else ctx.ReportUnknown($"{path}[{i}]", entry);
+            i++;
+        }
+
+        if (isChestedHorseFamily) ctx.ReportSubstituted(path, "Slot (1.20.1 2-indexed)", "Slot (1.21.1 0-indexed, -2)");
     }
 
     /// <summary>A humanoid EasyNPC entity disguised via the 5.x "custom model" hack (<c>RenderData:

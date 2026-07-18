@@ -178,9 +178,16 @@ public static class ItemComponentization
         // Enchantments -- matching what DispatchEntityItemTag already does unconditionally for
         // entity-held items, just extended to ordinary items too. Anything not listed here still falls
         // through to the ordinary trust-DFU ItemTag.Apply path, same as before.
+        // THIRD ADDITION, not (yet) confirmed by a live-test report -- found proactively by reading the
+        // real DFU source itself (see Substitutions.cs' own vanilla-rename discovery, same investigation):
+        // a lodestone compass's LodestonePos/LodestoneDimension/LodestoneTracked fields are a real,
+        // separate DFU fixer (LodestoneCompassComponentFix + ItemStackComponentizationFix's own
+        // fixLodestoneTracker) in the same DataVersion range as everything else this gate already covers.
+        // Included preemptively rather than waiting for a report, same reasoning as the shulker-box
+        // structural-only check's own preemptive extension to banners.
         if (tag.ContainsKey("Enchantments") || tag.ContainsKey("StoredEnchantments") ||
             tag.ContainsKey("Damage") || tag.ContainsKey("RepairCost") || tag.ContainsKey("Potion") ||
-            tag.ContainsKey("SkullOwner"))
+            tag.ContainsKey("SkullOwner") || tag.ContainsKey("LodestonePos") || tag.ContainsKey("LodestoneDimension"))
         {
             ConvertTagFieldsToComponents(tag, target, path, ctx);
             target.Remove("tag");
@@ -981,14 +988,61 @@ public static class ItemComponentization
     /// straight into <paramref name="result"/>'s own "components" key; everything not recognized sweeps
     /// into <c>minecraft:custom_data</c> rather than being dropped.
     /// </summary>
+    /// <summary>
+    /// Old raw tag: <c>{LodestonePos: {X,Y,Z}, LodestoneDimension: String, LodestoneTracked: Boolean}</c>
+    /// (all optional). Real 1.21.1 <c>minecraft:lodestone_tracker</c> shape, confirmed via the real
+    /// <c>LodestoneTracker</c> record/codec: <c>{target: Optional&lt;GlobalPos&gt;, tracked: Boolean
+    /// (default true)}</c>, where <c>GlobalPos</c> is <c>{dimension: String, pos: BlockPos}</c> and
+    /// <c>BlockPos.CODEC</c> is <c>Codec.INT_STREAM</c> -- a real <c>IntArrayTag[3]</c>, not the old
+    /// compound-with-X/Y/Z shape (confirmed this reshape happens via a real DFU fixer,
+    /// <c>BlockPosFormatAndRenamesFix</c>'s compass-specific <c>LodestonePos</c> handling, same
+    /// <c>{X,Y,Z}</c>-&gt;<c>IntArray[3]</c> transform already confirmed for Anchor/Leash). <c>target</c>
+    /// is only written when both Pos and Dimension are present; <c>tracked</c> is only written when
+    /// explicitly false, matching the codec's own default-true optional field.
+    /// </summary>
+    private static CompoundTag ConvertLodestoneTracker(CompoundTag tag)
+    {
+        var lodestoneTracker = new CompoundTag(null);
+
+        if (tag.Get<CompoundTag>("LodestonePos") is { } pos &&
+            pos.Get<IntTag>("X") is { } x && pos.Get<IntTag>("Y") is { } y && pos.Get<IntTag>("Z") is { } z &&
+            tag.Get<StringTag>("LodestoneDimension") is { } dimension)
+        {
+            lodestoneTracker["target"] = new CompoundTag(null)
+            {
+                ["dimension"] = new StringTag(null, dimension.Value),
+                ["pos"] = new IntArrayTag(null, [x.Value, y.Value, z.Value]),
+            };
+        }
+
+        if (tag.Get<ByteTag>("LodestoneTracked") is { Value: 0 })
+            lodestoneTracker["tracked"] = new ByteTag(null, 0);
+
+        return lodestoneTracker;
+    }
+
     private static void ConvertTagFieldsToComponents(CompoundTag tag, CompoundTag result, string path, ConversionContext ctx)
     {
         var components = new CompoundTag(null);
         var leftover = new CompoundTag(null);
+
+        // A lodestone compass -- confirmed via the real DFU source (ItemStackComponentizationFix.
+        // fixLodestoneTracker + BlockPosFormatAndRenamesFix's compass-specific LodestonePos reshape):
+        // three sibling top-level tag fields (LodestonePos, LodestoneDimension, LodestoneTracked) fold
+        // into one minecraft:lodestone_tracker component. Handled as a pre-pass, not a per-key switch
+        // case, since it needs to read multiple sibling keys together -- the switch below just skips
+        // these three keys afterward so they don't fall through to the generic leftover sweep.
+        if (tag.ContainsKey("LodestonePos") || tag.ContainsKey("LodestoneDimension"))
+        {
+            components["minecraft:lodestone_tracker"] = ConvertLodestoneTracker(tag);
+        }
+
         foreach ((string key, NbtTag value) in tag)
         {
             switch (key)
             {
+                case "LodestonePos" or "LodestoneDimension" or "LodestoneTracked" when components.ContainsKey("minecraft:lodestone_tracker"):
+                    break; // already folded into the component above
                 case "Damage" when value is IntTag damage:
                     components["minecraft:damage"] = new IntTag(null, damage.Value);
                     break;
