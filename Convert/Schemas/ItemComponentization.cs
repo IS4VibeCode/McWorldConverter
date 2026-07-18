@@ -197,10 +197,25 @@ public static class ItemComponentization
         // DFU-reachable, never verified" mistake as every other entry in this list, just for the single
         // most commonly-triggered field of all of them (anvil-renaming a plain item is far more common
         // than damaging/enchanting/potion-filling/etc. one with nothing else special about it).
+        //
+        // FIFTH ADDITION: after the user pointed out that bypassing DFU means we own ALL of its
+        // item-level work, read the real dispatch table itself (ItemStackComponentizationFix.
+        // fixItemStack, the single authoritative list of every field this fixer touches) instead of
+        // continuing to guess field-by-field. Added every remaining generic (not needing the item's own
+        // id to interpret) field from that table: CustomModelData, Unbreakable, EntityTag (spawn-egg-
+        // style entity data), Trim, AttributeModifiers, and "pages" (writable/written book -- the id
+        // itself picks which of the two shapes applies, handled inside ConvertTagFieldsToComponents).
+        // Confirmed real, substantial content for books specifically (a player's own hand-written story,
+        // multiple pages, author, title -- previously silently left in 1.20.1 shape entirely).
+        // Id-gated fields from the same table (bucketed mobs, goat_horn's instrument, crossbow's
+        // ChargedProjectiles, firework rocket/star) are dispatched separately, by id, from
+        // DispatchItemTag/DispatchEntityItemTag directly -- see TryComponentizeIdGatedSpecialCase.
         if (tag.ContainsKey("Enchantments") || tag.ContainsKey("StoredEnchantments") ||
             tag.ContainsKey("Damage") || tag.ContainsKey("RepairCost") || tag.ContainsKey("Potion") ||
             tag.ContainsKey("SkullOwner") || tag.ContainsKey("LodestonePos") || tag.ContainsKey("LodestoneDimension") ||
-            tag.ContainsKey("display"))
+            tag.ContainsKey("display") || tag.ContainsKey("CustomModelData") || tag.ContainsKey("Unbreakable") ||
+            tag.ContainsKey("EntityTag") || tag.ContainsKey("Trim") || tag.ContainsKey("AttributeModifiers") ||
+            tag.ContainsKey("pages"))
         {
             ConvertTagFieldsToComponents(tag, target, path, ctx);
             target.Remove("tag");
@@ -302,7 +317,204 @@ public static class ItemComponentization
             return true;
         }
 
+        // The remaining id-gated cases from the real ItemStackComponentizationFix.fixItemStack
+        // dispatch table (see this file's own gate comment above for context) -- each needs the item's
+        // own id to know which shape applies, so they're checked here rather than via a generic
+        // structural key check.
+        if (BucketedMobItemIds.Contains(id) &&
+            (tag.ContainsKey("Age") || tag.ContainsKey("Health") || tag.ContainsKey("Variant") ||
+             tag.ContainsKey("NoAI") || tag.ContainsKey("HuntingCooldown") || tag.ContainsKey("BucketVariantTag")))
+        {
+            ComponentizeBucketedMobData(target, tag, path, ctx);
+            return true;
+        }
+
+        if (id == "minecraft:goat_horn" && tag.Get<StringTag>("instrument") is { } instrument)
+        {
+            target.Remove("tag");
+            target["components"] = new CompoundTag(null) { ["minecraft:instrument"] = new StringTag(null, instrument.Value) };
+            ctx.ReportSubstituted(path, "tag.instrument (1.20.1 shape)", "components[\"minecraft:instrument\"] (1.21.1 shape)");
+            return true;
+        }
+
+        if (id == "minecraft:crossbow" && tag.Get<ListTag>("ChargedProjectiles") is { } chargedProjectiles)
+        {
+            ComponentizeCrossbowChargedProjectiles(target, tag, chargedProjectiles, path, ctx);
+            return true;
+        }
+
+        if (id == "minecraft:firework_rocket" && tag.Get<CompoundTag>("Fireworks") is { } fireworks)
+        {
+            ComponentizeFireworkRocket(target, tag, fireworks, path, ctx);
+            return true;
+        }
+
+        if (id == "minecraft:firework_star" && tag.Get<CompoundTag>("Explosion") is { } explosion)
+        {
+            target.Remove("tag");
+            var fireworkComponents = new CompoundTag(null) { ["minecraft:firework_explosion"] = ConvertFireworkExplosion(explosion) };
+            var fireworkLeftover = new CompoundTag(null);
+            foreach ((string k, NbtTag v) in tag)
+            {
+                if (k == "Explosion") continue;
+                if (k == "display" && v is CompoundTag fireworkDisplay) { ExtractDisplayComponents(fireworkDisplay, fireworkComponents, fireworkLeftover); continue; }
+                fireworkLeftover[k] = v;
+            }
+            if (fireworkLeftover.Count > 0) fireworkComponents["minecraft:custom_data"] = fireworkLeftover;
+            target["components"] = fireworkComponents;
+            ctx.ReportSubstituted(path, "tag.Explosion (1.20.1 shape)", "components[\"minecraft:firework_explosion\"] (1.21.1 shape)");
+            return true;
+        }
+
         return false;
+    }
+
+    private static readonly HashSet<string> BucketedMobItemIds =
+    [
+        "minecraft:pufferfish_bucket", "minecraft:salmon_bucket", "minecraft:cod_bucket",
+        "minecraft:tropical_fish_bucket", "minecraft:axolotl_bucket", "minecraft:tadpole_bucket",
+    ];
+
+    private static readonly string[] BucketedMobTags =
+    [
+        "NoAI", "Silent", "NoGravity", "Glowing", "Invulnerable", "Health", "Age", "Variant", "HuntingCooldown", "BucketVariantTag",
+    ];
+
+    /// <summary>
+    /// Real vanilla <c>ItemStackComponentizationFix.fixBucketedMobData</c>, confirmed via source: every
+    /// field in <see cref="BucketedMobTags"/> that's present moves, unrenamed, into
+    /// <c>minecraft:bucket_entity_data</c> -- a bare move, no reshaping. Confirmed real, substantial
+    /// content: a real axolotl bucket with Age/Health/Variant data, previously left in 1.20.1 shape
+    /// (tag.Age/Health/Variant) with the target's own bucket-mob rendering/behavior code never reading
+    /// it, entirely.
+    /// </summary>
+    private static void ComponentizeBucketedMobData(CompoundTag parent, CompoundTag tag, string path, ConversionContext ctx)
+    {
+        var bucketData = new CompoundTag(null);
+        foreach (string bucketTag in BucketedMobTags)
+        {
+            if (tag.Get<NbtTag>(bucketTag) is { } value) bucketData[bucketTag] = value;
+        }
+
+        var components = new CompoundTag(null) { ["minecraft:bucket_entity_data"] = bucketData };
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (BucketedMobTags.Contains(k)) continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.{Age,Health,Variant,...} (1.20.1 shape)", "components[\"minecraft:bucket_entity_data\"] (1.21.1 shape)");
+    }
+
+    /// <summary>
+    /// Real vanilla <c>ItemStackComponentizationFix.fixFireworkRocket</c>, confirmed via source:
+    /// <c>Fireworks.Flight</c> (Int) -&gt; <c>flight_duration</c> (Byte) and <c>Fireworks.Explosions[]</c>
+    /// (each reshaped via <see cref="ConvertFireworkExplosion"/>) -&gt; <c>explosions</c>, both wrapped
+    /// in <c>minecraft:fireworks</c>. Confirmed real content: real firework_rocket items with
+    /// Fireworks.Flight set, previously left in 1.20.1 shape.
+    /// </summary>
+    private static void ComponentizeFireworkRocket(CompoundTag parent, CompoundTag tag, CompoundTag fireworks, string path, ConversionContext ctx)
+    {
+        var explosions = new ListTag(null, NbtTagType.Compound);
+        if (fireworks.Get<ListTag>("Explosions") is { } oldExplosions)
+        {
+            foreach (NbtTag explosion in oldExplosions)
+            {
+                if (explosion is CompoundTag explosionCompound) explosions.Add(ConvertFireworkExplosion(explosionCompound));
+            }
+        }
+        byte flightDuration = fireworks.Get<NbtTag>("Flight") switch
+        {
+            ByteTag b => b.Value,
+            IntTag i => (byte)i.Value,
+            _ => 0,
+        };
+
+        var components = new CompoundTag(null)
+        {
+            ["minecraft:fireworks"] = new CompoundTag(null)
+            {
+                ["explosions"] = explosions,
+                ["flight_duration"] = new ByteTag(null, flightDuration),
+            },
+        };
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k == "Fireworks") continue;
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.Fireworks (1.20.1 shape)", "components[\"minecraft:fireworks\"] (1.21.1 shape)");
+    }
+
+    /// <summary>
+    /// Real vanilla <c>ItemStackComponentizationFix.fixFireworkExplosion</c>, confirmed via source:
+    /// <c>Type</c> (Int, 0-4) -&gt; <c>shape</c> (String enum), plus straight renames
+    /// <c>Colors</c>-&gt;<c>colors</c>, <c>FadeColors</c>-&gt;<c>fade_colors</c>, <c>Trail</c>-&gt;
+    /// <c>has_trail</c>, <c>Flicker</c>-&gt;<c>has_twinkle</c>. Shared by both a real firework rocket's
+    /// own nested explosions list and a standalone firework_star item.
+    /// </summary>
+    private static CompoundTag ConvertFireworkExplosion(CompoundTag oldExplosion)
+    {
+        var newExplosion = new CompoundTag(null);
+        int type = oldExplosion.Get<IntTag>("Type")?.Value ?? oldExplosion.Get<ByteTag>("Type")?.Value ?? 0;
+        newExplosion["shape"] = new StringTag(null, type switch
+        {
+            1 => "large_ball",
+            2 => "star",
+            3 => "creeper",
+            4 => "burst",
+            _ => "small_ball",
+        });
+        if (oldExplosion.Get<NbtTag>("Colors") is { } colors) newExplosion["colors"] = colors;
+        if (oldExplosion.Get<NbtTag>("FadeColors") is { } fadeColors) newExplosion["fade_colors"] = fadeColors;
+        if (oldExplosion.Get<NbtTag>("Trail") is { } trail) newExplosion["has_trail"] = trail;
+        if (oldExplosion.Get<NbtTag>("Flicker") is { } flicker) newExplosion["has_twinkle"] = flicker;
+        return newExplosion;
+    }
+
+    /// <summary>
+    /// Real vanilla behavior (crossbow's <c>ChargedProjectiles</c> -&gt;
+    /// <c>minecraft:charged_projectiles</c>, confirmed via <c>fixItemStack</c>'s own
+    /// <c>moveTagToComponent("ChargedProjectiles", "minecraft:charged_projectiles", ...)</c> call): each
+    /// loaded arrow/firework is itself a real item stack needing the same componentization as anything
+    /// else DFU would normally reach, so each element is run through
+    /// <see cref="ComponentizeNestedItemStack"/> rather than just relocated as-is.
+    /// </summary>
+    private static void ComponentizeCrossbowChargedProjectiles(CompoundTag parent, CompoundTag tag, ListTag chargedProjectiles, string path, ConversionContext ctx)
+    {
+        var newProjectiles = new ListTag(null, NbtTagType.Compound);
+        var i = 0;
+        foreach (NbtTag projectile in chargedProjectiles)
+        {
+            if (projectile is CompoundTag projectileCompound) newProjectiles.Add(ComponentizeNestedItemStack(projectileCompound, $"{path}/tag/ChargedProjectiles[{i}]", ctx));
+            else ctx.ReportUnknown($"{path}/tag/ChargedProjectiles[{i}]", projectile);
+            i++;
+        }
+
+        var components = new CompoundTag(null) { ["minecraft:charged_projectiles"] = newProjectiles };
+        var leftover = new CompoundTag(null);
+        foreach ((string k, NbtTag v) in tag)
+        {
+            if (k is "ChargedProjectiles" or "Charged") continue; // Charged is a derived flag, real target recomputes it from the list itself
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            leftover[k] = v;
+        }
+        if (leftover.Count > 0) components["minecraft:custom_data"] = leftover;
+
+        parent.Remove("tag");
+        parent["components"] = components;
+        ctx.ReportSubstituted(path, "tag.ChargedProjectiles (1.20.1 shape)", "components[\"minecraft:charged_projectiles\"] (1.21.1 shape)");
     }
 
     /// <summary>All three real Create items confirmed (via AllItems' own registration strings) to carry
@@ -1132,6 +1344,109 @@ public static class ItemComponentization
         return lodestoneTracker;
     }
 
+    /// <summary>
+    /// Real vanilla <c>ItemStackComponentizationFix.fixAttributeModifier</c>, confirmed via source:
+    /// defaults are set first (<c>name: ""</c>, <c>amount: 0.0</c>, <c>operation: "add_value"</c>), then
+    /// each old field overrides its default if present -- matching the real fixer's own
+    /// default-then-<c>copyField</c> pattern rather than assuming every old field is always present.
+    /// <c>UUID</c>/<c>Slot</c> are copied verbatim (whatever NBT type they already have -- the real
+    /// fixer never reshapes them, just relocates), <c>AttributeName</c>-&gt;<c>type</c> is a straight
+    /// string rename, and <c>Operation</c> (Int 0/1/2) maps to the real
+    /// <c>add_value</c>/<c>add_multiplied_base</c>/<c>add_multiplied_total</c> string enum.
+    /// </summary>
+    private static CompoundTag ConvertAttributeModifier(CompoundTag old)
+    {
+        var newModifier = new CompoundTag(null)
+        {
+            ["name"] = new StringTag(null, ""),
+            ["amount"] = new DoubleTag(null, 0.0),
+            ["operation"] = new StringTag(null, "add_value"),
+        };
+        if (old.Get<StringTag>("AttributeName") is { } attributeName) newModifier["type"] = new StringTag(null, attributeName.Value);
+        if (old.Get<NbtTag>("Slot") is { } slot) newModifier["slot"] = slot;
+        if (old.Get<NbtTag>("UUID") is { } uuid) newModifier["uuid"] = uuid;
+        if (old.Get<NbtTag>("Name") is { } name) newModifier["name"] = name;
+        if (old.Get<NbtTag>("Amount") is { } amount) newModifier["amount"] = amount;
+        if (old.Get<IntTag>("Operation") is { } operation)
+        {
+            newModifier["operation"] = new StringTag(null, operation.Value switch
+            {
+                1 => "add_multiplied_base",
+                2 => "add_multiplied_total",
+                _ => "add_value",
+            });
+        }
+        return newModifier;
+    }
+
+    private static ListTag ConvertAttributeModifiersList(ListTag oldModifiers)
+    {
+        var newModifiers = new ListTag(null, NbtTagType.Compound);
+        foreach (NbtTag modifier in oldModifiers)
+        {
+            if (modifier is CompoundTag old) newModifiers.Add(ConvertAttributeModifier(old));
+        }
+        return newModifiers;
+    }
+
+    /// <summary>
+    /// Real vanilla <c>fixWritableBook</c>/<c>fixWrittenBook</c>/<c>fixBookPages</c>, confirmed via
+    /// source. Both book types share "pages" (a list of raw JSON text strings), reshaped into a list of
+    /// <c>{raw, filtered}</c> compounds -- "filtered" only present when a matching <c>filtered_pages</c>
+    /// entry (a map keyed by string page index) exists for that index. <c>minecraft:writable_book</c>
+    /// gets just <c>{pages: [...]}</c> under <c>minecraft:writable_book_content</c>;
+    /// <c>minecraft:written_book</c> additionally gets <c>title</c> (itself <c>{raw, filtered}</c>
+    /// shaped from title/filtered_title), <c>author</c>, <c>resolved</c>, <c>generation</c> under
+    /// <c>minecraft:written_book_content</c>. Dispatches on the item's own id (passed in, since
+    /// <see cref="ConvertTagFieldsToComponents"/> is a generic per-key switch with no id of its own).
+    /// Confirmed real, substantial content: a real hand-written book with 13 real pages, an author, and
+    /// a title, previously left entirely in 1.20.1 shape.
+    /// </summary>
+    private static void ConvertBookContent(CompoundTag tag, CompoundTag components, string? itemId)
+    {
+        if (tag.Get<ListTag>("pages") is not { } oldPages) return;
+
+        var filteredPagesMap = new Dictionary<int, string>();
+        if (tag.Get<CompoundTag>("filtered_pages") is { } filteredPages)
+        {
+            foreach ((string indexKey, NbtTag filteredValue) in filteredPages)
+            {
+                if (int.TryParse(indexKey, out int index) && filteredValue is StringTag filteredText)
+                    filteredPagesMap[index] = filteredText.Value;
+            }
+        }
+
+        var newPages = new ListTag(null, NbtTagType.Compound);
+        int i = 0;
+        foreach (NbtTag page in oldPages)
+        {
+            if (page is StringTag pageText)
+            {
+                var pageEntry = new CompoundTag(null) { ["raw"] = new StringTag(null, pageText.Value) };
+                if (filteredPagesMap.TryGetValue(i, out string? filtered)) pageEntry["filtered"] = new StringTag(null, filtered);
+                newPages.Add(pageEntry);
+            }
+            i++;
+        }
+
+        if (itemId == "minecraft:written_book")
+        {
+            var writtenBookContent = new CompoundTag(null);
+            var titleEntry = new CompoundTag(null) { ["raw"] = new StringTag(null, tag.Get<StringTag>("title")?.Value ?? "") };
+            if (tag.Get<StringTag>("filtered_title") is { } filteredTitle) titleEntry["filtered"] = new StringTag(null, filteredTitle.Value);
+            writtenBookContent["title"] = titleEntry;
+            if (tag.Get<StringTag>("author") is { } author) writtenBookContent["author"] = new StringTag(null, author.Value);
+            if (tag.Get<NbtTag>("resolved") is { } resolved) writtenBookContent["resolved"] = resolved;
+            if (tag.Get<NbtTag>("generation") is { } generation) writtenBookContent["generation"] = generation;
+            writtenBookContent["pages"] = newPages;
+            components["minecraft:written_book_content"] = writtenBookContent;
+        }
+        else
+        {
+            components["minecraft:writable_book_content"] = new CompoundTag(null) { ["pages"] = newPages };
+        }
+    }
+
     private static void ConvertTagFieldsToComponents(CompoundTag tag, CompoundTag result, string path, ConversionContext ctx)
     {
         var components = new CompoundTag(null);
@@ -1148,11 +1463,34 @@ public static class ItemComponentization
             components["minecraft:lodestone_tracker"] = ConvertLodestoneTracker(tag);
         }
 
+        // Real vanilla ItemStackComponentizationFix.fixPotionContents, confirmed via source: NOT just
+        // "Potion" alone -- CustomPotionColor and custom_potion_effects (a sibling field, confirmed
+        // already-lowercased by the time this fixer runs in the real chain) fold into the SAME
+        // minecraft:potion_contents compound. Previously only "Potion" was handled here, silently
+        // sweeping a real custom-colored or extra-effects potion's color/effects into custom_data
+        // instead. custom_potion_effects/CustomPotionEffects (either casing tolerated defensively,
+        // since which one is present by the time OUR Phase 1 pass runs was never independently
+        // confirmed) is kept in its own existing 1.20.1-ish shape rather than fully re-componentized
+        // into a proper MobEffectInstance list -- confirmed vanishingly rare in this world (CLAUDE.md's
+        // own earlier full-world scan found exactly 1 occurrence of CustomPotionEffects total), so
+        // preserving it losslessly alongside the rest, without perfectly modernizing its own inner
+        // shape, is a reasonable proportionate stopping point.
+        if (tag.ContainsKey("Potion") || tag.ContainsKey("CustomPotionColor") || tag.ContainsKey("custom_potion_effects") || tag.ContainsKey("CustomPotionEffects"))
+        {
+            var potionContents = new CompoundTag(null);
+            if (tag.Get<StringTag>("Potion") is { } potionId && potionId.Value != "minecraft:empty") potionContents["potion"] = new StringTag(null, potionId.Value);
+            if (tag.Get<NbtTag>("CustomPotionColor") is { } customColor) potionContents["custom_color"] = customColor;
+            if (tag.Get<NbtTag>("custom_potion_effects") is { } customEffectsLower) potionContents["custom_effects"] = customEffectsLower;
+            else if (tag.Get<NbtTag>("CustomPotionEffects") is { } customEffectsUpper) potionContents["custom_effects"] = customEffectsUpper;
+            if (potionContents.Count > 0) components["minecraft:potion_contents"] = potionContents;
+        }
+
         foreach ((string key, NbtTag value) in tag)
         {
             switch (key)
             {
                 case "LodestonePos" or "LodestoneDimension" or "LodestoneTracked" when components.ContainsKey("minecraft:lodestone_tracker"):
+                case "Potion" or "CustomPotionColor" or "custom_potion_effects" or "CustomPotionEffects" when components.ContainsKey("minecraft:potion_contents"):
                     break; // already folded into the component above
                 case "Damage" when value is IntTag damage:
                     components["minecraft:damage"] = new IntTag(null, damage.Value);
@@ -1160,9 +1498,36 @@ public static class ItemComponentization
                 case "RepairCost" when value is IntTag repairCost:
                     components["minecraft:repair_cost"] = new IntTag(null, repairCost.Value);
                     break;
-                case "Potion" when value is StringTag potion:
-                    components["minecraft:potion_contents"] = new CompoundTag(null) { ["potion"] = new StringTag(null, potion.Value) };
+                case "CustomModelData" when value is IntTag customModelData:
+                    components["minecraft:custom_model_data"] = new IntTag(null, customModelData.Value);
                     break;
+                case "Unbreakable":
+                    components["minecraft:unbreakable"] = new CompoundTag(null);
+                    break;
+                case "EntityTag" when value is CompoundTag entityTag:
+                    // Real fixItemStack: a bare move, no reshaping (moveTagToComponent("EntityTag",
+                    // "minecraft:entity_data")) -- the entity data inside keeps its own 1.20.1 shape,
+                    // same as everything else this project hasn't built a full EntitySchema pass for
+                    // yet when reached through this specific path.
+                    components["minecraft:entity_data"] = entityTag;
+                    break;
+                case "Trim" when value is CompoundTag trim:
+                    // Real fixItemStack: a bare move (removeTag("Trim")...setComponent("minecraft:trim",
+                    // ...)), no reshaping of the material/pattern ids inside -- those still need the
+                    // same target-existence check as everywhere else in this project (CLAUDE.md §6.3.4),
+                    // unbuilt regardless of which path an item reaches this field through.
+                    components["minecraft:trim"] = trim;
+                    break;
+                case "AttributeModifiers" when value is ListTag attributeModifiers:
+                    components["minecraft:attribute_modifiers"] = new CompoundTag(null) { ["modifiers"] = ConvertAttributeModifiersList(attributeModifiers) };
+                    break;
+                case "pages" when value is ListTag:
+                    // writable_book vs. written_book both key off this same field name but produce
+                    // different component shapes -- see ConvertBookContent's own doc comment.
+                    ConvertBookContent(tag, components, result.Get<StringTag>("id")?.Value);
+                    break;
+                case "author" or "title" or "resolved" or "filtered_title" or "filtered_pages" when tag.ContainsKey("pages"):
+                    break; // consumed by ConvertBookContent above, alongside "pages" itself
                 case "Enchantments" or "StoredEnchantments" when value is ListTag enchantments:
                 {
                     // Same {levels: {<id>: lvl}} shape for both (ItemEnchantmentsComponent, confirmed
