@@ -115,6 +115,16 @@ public static class ConversionRunner
                 CompoundTag root = NbtIo.LoadFile(file);
                 WorldDataSchemas.CommandStorageRoot.Apply(root, $"data/{Path.GetFileName(file)}", ctx);
             }
+
+            // map_<N>.dat -- one per generated map, so matched by pattern like command_storage_*.dat
+            // above, not a fixed filename list. Unlike every other WorldDataFileSchemas entry, this one
+            // has a confirmed real Phase 1 rewrite (see MapDataSchema's own doc comment) -- validated
+            // here the same as everywhere else; the actual write happens in WorldConverter.WriteMapFiles.
+            foreach (string file in Directory.GetFiles(dataDir, "map_*.dat"))
+            {
+                CompoundTag root = NbtIo.LoadFile(file);
+                MapDataSchema.Root.Apply(root, $"data/{Path.GetFileName(file)}", ctx);
+            }
         }
 
         return ctx;

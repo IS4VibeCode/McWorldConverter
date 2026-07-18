@@ -55,6 +55,8 @@ switch (mode)
         return RunDumpPlayer(args[1], args[2]);
     case "dump-file":
         return RunDumpFile(args[1]);
+    case "test-map":
+        return RunTestMap(args[1]);
     case "find-blockentity":
         if (args.Length < 3)
         {
@@ -944,6 +946,22 @@ int RunDumpFile(string path)
 {
     CompoundTag root = NbtIo.LoadFile(path);
     NbtDump.Print(root, 0);
+    return 0;
+}
+
+int RunTestMap(string path)
+{
+    CompoundTag root = NbtIo.LoadFile(path);
+    Console.WriteLine("== BEFORE ==");
+    NbtDump.Print(root, 0);
+    Console.WriteLine();
+
+    var ctx = new ConversionContext();
+    MapDataSchema.Root.Apply(root, path, ctx);
+
+    Console.WriteLine($"== AFTER ({ctx.Unknown.Count()} unknown) ==");
+    NbtDump.Print(root, 0);
+    foreach (var u in ctx.Unknown) Console.WriteLine($"  UNKNOWN: {u.NormalizedPath} [{u.TagType}] = {u.Sample}" + (u.Reason is null ? "" : $"\n{"",10}-> {u.Reason}"));
     return 0;
 }
 

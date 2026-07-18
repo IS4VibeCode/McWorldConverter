@@ -98,6 +98,7 @@ public static class WorldConverter
         WritePlayerFiles(sourcePath, outputPath, writeCtx);
         WriteStatsFiles(sourcePath, outputPath, writeCtx);
         WriteCreateTracksDat(sourcePath, outputPath, writeCtx);
+        WriteMapFiles(sourcePath, outputPath, writeCtx);
 
         List<string> dimensionRoots = ConversionRunner.DiscoverDimensionRoots(sourcePath).ToList();
         StreamWriteRegions(sourcePath, outputPath, dimensionRoots, "region", "region", ChunkSchema.Root, writeCtx);
@@ -194,6 +195,21 @@ public static class WorldConverter
         CompoundTag createTracks = NbtIo.LoadFile(file);
         CreateTracksSchema.Root.Apply(createTracks, "data/create_tracks.dat", ctx);
         NbtIo.SaveFile(Path.Combine(outputPath, "data", "create_tracks.dat"), createTracks);
+    }
+
+    /// <summary>See <see cref="Schemas.MapDataSchema"/>'s own doc comment for why this file, unlike
+    /// most of world/data/*.dat, has a real Phase 1 rewrite rather than just validation.</summary>
+    private static void WriteMapFiles(string sourcePath, string outputPath, ConversionContext ctx)
+    {
+        string dataDir = Path.Combine(sourcePath, "data");
+        if (!Directory.Exists(dataDir)) return;
+
+        foreach (string file in Directory.GetFiles(dataDir, "map_*.dat"))
+        {
+            CompoundTag map = NbtIo.LoadFile(file);
+            MapDataSchema.Root.Apply(map, $"data/{Path.GetFileName(file)}", ctx);
+            NbtIo.SaveFile(Path.Combine(outputPath, "data", Path.GetFileName(file)), map);
+        }
     }
 
     /// <summary>Parses, walks, and writes one region/entities file at a time -- see the class remarks
