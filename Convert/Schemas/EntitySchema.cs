@@ -113,9 +113,10 @@ public static class EntitySchema
                 // tameable/hostile mob behavior flags and cosmetic state
                 "AngerTime", "CannotHunt", "CannotBeHunted", "Sitting", "CollarColor", "Temper",
                 "Tame", "Bred", "EatingHaystack", "NoGravity",
-                // bee-specific
+                // bee-specific -- FlowerPos/HivePos handled separately below (Transform), not
+                // PassThrough (real BlockPosFormatAndRenamesFix rename+reshape, see MigratePositionField)
                 "HasStung", "TicksSincePollination", "CropsGrownSincePollination",
-                "CannotEnterHiveTicks", "HasNectar", "FlowerPos", "HivePos",
+                "CannotEnterHiveTicks", "HasNectar",
                 // item frame / armor stand cosmetic and placement state -- no content IDs
                 "ShowBottom", "Invisible", "ItemDropChance", "ItemRotation", "Fixed", "Facing",
                 "TileX", "TileY", "TileZ",
@@ -227,9 +228,9 @@ public static class EntitySchema
                 "LastPoseTick",
                 // generic enabled flag; vanilla powder-snow freezing
                 "Enabled", "TicksFrozen",
-                // wander-target position compound -- coordinates, no content IDs. "Leash" handled
-                // separately below (Transform), not PassThrough -- see MigrateLeash's own doc comment.
-                "WanderTarget",
+                // "Leash"/"WanderTarget"/"PatrolTarget"/"HivePos"/"FlowerPos"/"BeamTarget" all handled
+                // separately below (Transform), not PassThrough -- see MigratePositionField's own doc
+                // comment (real BlockPosFormatAndRenamesFix rename+reshape).
                 // minecart furnace fuel level and push force
                 "Fuel", "PushZ", "PushX",
                 // Create contraption seat/passenger tracking -- numeric/boolean state, no content IDs
@@ -321,6 +322,19 @@ public static class EntitySchema
             // Real vanilla Leashable rework -- see MigrateLeash's own doc comment. Confirmed via a real
             // live-test report: some leashed mobs came back unleashed after conversion.
             .Transform("Leash", MigrateLeash)
+            // BlockPosFormatAndRenamesFix's real per-entity rename+reshape rules (confirmed via source,
+            // java/neoforge-1.21.1-mojmap-sources/.../BlockPosFormatAndRenamesFix.java, addEntityRules):
+            // minecraft:wandering_trader's WanderTarget, the six patrolling-mob types' PatrolTarget,
+            // minecraft:bee's HivePos/FlowerPos, minecraft:end_crystal's BeamTarget -- all rename+reshape
+            // the same way Leash does. Registered generically here (not entity-id-gated) since a field
+            // name collision with an unrelated entity type storing the same key differently has never
+            // been observed anywhere else in this project, and MigratePositionField reports Unknown
+            // rather than guessing if the real shape doesn't match.
+            .Transform("WanderTarget", MigratePositionField("wander_target"))
+            .Transform("PatrolTarget", MigratePositionField("patrol_target"))
+            .Transform("HivePos", MigratePositionField("hive_pos"))
+            .Transform("FlowerPos", MigratePositionField("flower_pos"))
+            .Transform("BeamTarget", MigratePositionField("beam_target"))
             .Defer("ForgeData", "legacy Forge compatibility data present in a Quilt world (unexpected -- needs research on origin/necessity, same concern as PlayerDataSchema's ForgeData)")
             // EasyNPC fields -- explicitly deferred per the user's own decision (CLAUDE.md §8: "As
             // for EasyNPC, let's ignore this for now"). Grouped here rather than researched in depth.
@@ -413,6 +427,34 @@ public static class EntitySchema
 
         ctx.ReportSubstituted(path, "Leash {X,Y,Z} or {UUID} (1.20.1 shape)", "leash IntArray[3] or {UUID} (1.21.1 shape)");
     }
+
+    /// <summary>
+    /// Real vanilla <c>BlockPosFormatAndRenamesFix</c>, confirmed via source: a whole family of plain
+    /// <c>{X,Y,Z}</c>-shaped position fields (entity <c>WanderTarget</c> on wandering traders,
+    /// <c>PatrolTarget</c> on witch/ravager/pillager/illusioner/evoker/vindicator, <c>HivePos</c>/
+    /// <c>FlowerPos</c> on bees, <c>BeamTarget</c> on end crystals; block entity <c>FlowerPos</c> on
+    /// beehives, <c>ExitPortal</c> on end gateways) all get the exact same rename-and-reshape treatment
+    /// as <see cref="MigrateLeash"/>'s own fence-post case (real <c>ExtraDataFixUtils.fixBlockPos</c>:
+    /// <c>{X,Y,Z}</c> -&gt; a real <c>IntArrayTag[3]</c>), just under their own new lowercase-with-
+    /// underscores key rather than "leash" -- unlike Leash, none of these have a UUID/entity-target
+    /// alternate shape, so this is a strictly simpler, shared, reusable transform. Confirmed real
+    /// content for WanderTarget specifically (real wandering traders in the world); the others were
+    /// never independently confirmed present but are built from the same real source regardless, same
+    /// standing as MigrateLeash's own fence-post case.
+    /// </summary>
+    private static MutatingKeyHandler MigratePositionField(string newKey) => (parent, key, path, ctx) =>
+    {
+        if (parent[key] is not CompoundTag pos ||
+            pos.Get<IntTag>("X") is not { } x || pos.Get<IntTag>("Y") is not { } y || pos.Get<IntTag>("Z") is not { } z)
+        {
+            ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        parent.Remove(key);
+        parent[newKey] = new IntArrayTag(null, [x.Value, y.Value, z.Value]);
+        ctx.ReportSubstituted(path, $"{key} {{X,Y,Z}} (1.20.1 shape)", $"{newKey} IntArray[3] (1.21.1 shape)");
+    };
 
     /// <summary>
     /// A stuck/flying tipped-arrow <c>minecraft:arrow</c> entity's own top-level <c>Potion</c>/
