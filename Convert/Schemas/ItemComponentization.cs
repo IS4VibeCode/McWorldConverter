@@ -1,3 +1,4 @@
+using System.Text.Json;
 using NoNBT;
 using NoNBT.Tags;
 
@@ -185,9 +186,21 @@ public static class ItemComponentization
         // fixLodestoneTracker) in the same DataVersion range as everything else this gate already covers.
         // Included preemptively rather than waiting for a report, same reasoning as the shulker-box
         // structural-only check's own preemptive extension to banners.
+        //
+        // FOURTH CORRECTION, confirmed by a real live-test report: "display" (an anvil-renamed item's
+        // own custom name, not just the narrow banner/map display-name-override fixers investigated and
+        // correctly ruled out separately) was NOT in this list. An item renamed at an anvil with no
+        // Enchantments/Damage/RepairCost/Potion/SkullOwner/Lodestone data present -- a genuinely common
+        // case, unlike the other trigger fields which all require the item to ALSO be enchanted/damaged/
+        // etc. -- fell all the way through to the ordinary trust-DFU path, leaving tag.display.Name
+        // unconverted and the custom name invisible on target. Exact same "assumed generically
+        // DFU-reachable, never verified" mistake as every other entry in this list, just for the single
+        // most commonly-triggered field of all of them (anvil-renaming a plain item is far more common
+        // than damaging/enchanting/potion-filling/etc. one with nothing else special about it).
         if (tag.ContainsKey("Enchantments") || tag.ContainsKey("StoredEnchantments") ||
             tag.ContainsKey("Damage") || tag.ContainsKey("RepairCost") || tag.ContainsKey("Potion") ||
-            tag.ContainsKey("SkullOwner") || tag.ContainsKey("LodestonePos") || tag.ContainsKey("LodestoneDimension"))
+            tag.ContainsKey("SkullOwner") || tag.ContainsKey("LodestonePos") || tag.ContainsKey("LodestoneDimension") ||
+            tag.ContainsKey("display"))
         {
             ConvertTagFieldsToComponents(tag, target, path, ctx);
             target.Remove("tag");
@@ -441,7 +454,7 @@ public static class ItemComponentization
         foreach ((string k, NbtTag v) in tag)
         {
             if (k == "map") continue;
-            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover); continue; }
+            if (k == "display" && v is CompoundTag display) { ExtractDisplayComponents(display, components, leftover, "minecraft:filled_map"); continue; }
             leftover[k] = v;
         }
 
@@ -589,6 +602,48 @@ public static class ItemComponentization
 
         parent[key] = new CompoundTag(null) { ["levels"] = ConvertEnchantmentsList(oldEnchantments, path, ctx) };
         ctx.ReportSubstituted(path, "Enchantments[]{id,lvl} (1.20.1 shape)", "Enchantments{levels} (1.21.1 shape, ItemEnchantments.CODEC)");
+    }
+
+    /// <summary>
+    /// Real vanilla <c>BannerEntityCustomNameToOverrideComponentFix</c>, confirmed via source: a
+    /// <b>placed</b> <c>minecraft:banner</c> block entity's own <c>CustomName</c> gets the exact same
+    /// ominous-banner treatment as the item case (see <see cref="VanillaGeneratedItemNamesByItemId"/>'s
+    /// own doc comment for why this matters beyond cosmetics), but the target shape differs from the
+    /// item case: a block entity has no natural "components" field, so this fixer introduces one
+    /// specifically for this case, holding BOTH <c>minecraft:item_name</c> AND
+    /// <c>minecraft:hide_additional_tooltip</c> (an empty map) -- the item-level fixer never adds the
+    /// latter, confirmed by direct comparison of the two real fixers' source. <c>CustomName</c> is
+    /// removed entirely (not left alongside), matching the real fixer's own <c>dynamic.remove
+    /// ("CustomName")</c>. Every other block entity's CustomName (signs, and a non-ominous banner's own
+    /// player-given name) is left completely unchanged, matching this key's previous PassThrough
+    /// behavior -- gated on both the block entity's own id ("minecraft:banner") and the translation-key
+    /// match, not just the id alone.
+    /// </summary>
+    public static void DispatchBlockEntityCustomName(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is not StringTag customName)
+        {
+            ctx.ReportUnknown(path, parent[key]);
+            return;
+        }
+
+        if (parent.Get<StringTag>("id")?.Value == "minecraft:banner" &&
+            TryExtractTranslationKey(customName.Value) is { } translationKey &&
+            translationKey == "block.minecraft.ominous_banner")
+        {
+            parent.Remove(key);
+            if (parent.Get<CompoundTag>("components") is not { } components)
+            {
+                components = new CompoundTag(null);
+                parent["components"] = components;
+            }
+            components["minecraft:item_name"] = new StringTag(null, customName.Value);
+            components["minecraft:hide_additional_tooltip"] = new CompoundTag(null);
+            ctx.ReportSubstituted(path, "CustomName (1.20.1 shape)", "components.{item_name,hide_additional_tooltip} (1.21.1 ominous banner shape)");
+            return;
+        }
+
+        ctx.MarkHandled(); // ordinary CustomName (signs, a player-named non-ominous banner) -- unchanged
     }
 
     /// <summary>
@@ -910,7 +965,53 @@ public static class ItemComponentization
     /// way. Any display subfield beyond these three (unconfirmed shape) is preserved under
     /// leftover["display"] rather than dropped.
     /// </summary>
-    private static void ExtractDisplayComponents(CompoundTag display, CompoundTag components, CompoundTag leftover)
+    /// <summary>
+    /// Real vanilla-generated translated names that get an item's <c>minecraft:custom_name</c> upgraded
+    /// to <c>minecraft:item_name</c> instead (confirmed via <c>ItemStackCustomNameToOverrideComponentFix</c>):
+    /// an "ominous banner" (a real, functional item -- captured from a raid captain or generated at a
+    /// Trial Chamber ominous vault -- not just a player-renamed white banner) on
+    /// <c>minecraft:white_banner</c>, and 11 cartographer-trade "explorer map" names on
+    /// <c>minecraft:filled_map</c>. <c>item_name</c> re-translates dynamically (correct for a
+    /// game-generated name whose text should follow the player's language setting); plain
+    /// <c>custom_name</c> is static text (correct for a player's own anvil rename) -- landing an item
+    /// generated by the game itself in the wrong one of these two states is exactly the "half-consistent
+    /// state" this whole DFU-bypass investigation exists to avoid, not merely a cosmetic wording choice.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, ISet<string>> VanillaGeneratedItemNamesByItemId = new Dictionary<string, ISet<string>>
+    {
+        ["minecraft:white_banner"] = new HashSet<string> { "block.minecraft.ominous_banner" },
+        ["minecraft:filled_map"] = new HashSet<string>
+        {
+            "filled_map.buried_treasure", "filled_map.explorer_jungle", "filled_map.explorer_swamp",
+            "filled_map.mansion", "filled_map.monument", "filled_map.trial_chambers",
+            "filled_map.village_desert", "filled_map.village_plains", "filled_map.village_savanna",
+            "filled_map.village_snowy", "filled_map.village_taiga",
+        },
+    };
+
+    /// <summary>
+    /// Matches the real <c>ComponentDataFixUtils.extractTranslationString</c>: the stored JSON text
+    /// component must parse as a JSON object carrying a string "translate" field (other sibling fields,
+    /// e.g. formatting, are tolerated and ignored) -- not a bare string match, to avoid a false positive
+    /// on a player's own custom name that happens to contain similar text.
+    /// </summary>
+    private static string? TryExtractTranslationKey(string json)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("translate", out JsonElement translate) &&
+                translate.ValueKind == JsonValueKind.String)
+            {
+                return translate.GetString();
+            }
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
+    private static void ExtractDisplayComponents(CompoundTag display, CompoundTag components, CompoundTag leftover, string? itemId = null)
     {
         var displayLeftover = new CompoundTag(null);
         foreach ((string k, NbtTag v) in display)
@@ -921,8 +1022,18 @@ public static class ItemComponentization
                     components["minecraft:dyed_color"] = new CompoundTag(null) { ["rgb"] = new IntTag(null, color.Value) };
                     break;
                 case "Name" when v is StringTag name:
-                    components["minecraft:custom_name"] = new StringTag(null, name.Value);
+                {
+                    string componentKey = "minecraft:custom_name";
+                    if (itemId is not null &&
+                        VanillaGeneratedItemNamesByItemId.TryGetValue(itemId, out ISet<string>? knownNames) &&
+                        TryExtractTranslationKey(name.Value) is { } translationKey &&
+                        knownNames.Contains(translationKey))
+                    {
+                        componentKey = "minecraft:item_name";
+                    }
+                    components[componentKey] = new StringTag(null, name.Value);
                     break;
+                }
                 case "Lore" when v is ListTag lore:
                     components["minecraft:lore"] = lore;
                     break;
@@ -1061,7 +1172,12 @@ public static class ItemComponentization
                     break;
                 }
                 case "display" when value is CompoundTag display:
-                    ExtractDisplayComponents(display, components, leftover);
+                    // result already has "id" set by every caller of this function before "tag" is
+                    // processed -- passed through so ExtractDisplayComponents can catch the ominous
+                    // banner / explorer map cases (see VanillaGeneratedItemNamesByItemId's own doc
+                    // comment) for whichever item reaches this generic path, not just the ones with
+                    // their own dedicated Componentize* function.
+                    ExtractDisplayComponents(display, components, leftover, result.Get<StringTag>("id")?.Value);
                     break;
                 // Real 1.21.1 shape confirmed against the mojmap ResolvableProfile record/codec:
                 // {name: Optional<String>, id: Optional<UUID>, properties: List<Property>}. UUIDUtil.CODEC

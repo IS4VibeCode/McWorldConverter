@@ -133,6 +133,10 @@ public static class ChunkSchema
             // enchantable drill/saw/mixer/etc.) -- real 1.21.1 shape confirmed via bytecode
             // disassembly of that mod's own source/target jars, see DispatchBlockEntityEnchantments.
             .Transform("Enchantments", ItemComponentization.DispatchBlockEntityEnchantments)
+            // A placed banner block entity's CustomName -- real ominous-banner case, see
+            // DispatchBlockEntityCustomName's own doc comment. Every other block entity's CustomName
+            // (signs, etc.) still just passes through unchanged.
+            .Transform("CustomName", ItemComponentization.DispatchBlockEntityCustomName)
             // block-reference fields (same {Name, Properties} shape as a block palette entry) --
             // copycat/kinetic/skull mechanisms remembering which block they're disguised as/on
             .Recurse("Mimic", BlockPaletteEntry)
@@ -200,8 +204,9 @@ public static class ChunkSchema
                 "SpawnCount", "SpawnRange", "Delay",
                 // furnace/smoker/blast furnace
                 "CookTimeTotal", "CookTime", "BurnTime",
-                // banner / sign
-                "Patterns", "CustomName", "front_text", "back_text",
+                // banner / sign -- CustomName handled separately below (Transform), not PassThrough,
+                // for the real ominous-banner case (see DispatchBlockEntityCustomName's own doc comment)
+                "Patterns", "front_text", "back_text",
                 // brewing stand
                 "BrewTime", "Fuel", "LootTableSeed",
                 // fuel-consuming captured block (e.g. a Storage entry riding a contraption) -- boolean flag, no IDs
