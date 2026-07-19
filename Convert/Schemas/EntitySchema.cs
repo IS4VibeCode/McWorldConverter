@@ -70,7 +70,10 @@ public static class EntitySchema
         EntityItemStack
             .Transform("Count", ItemComponentization.RenameCountToLowercaseInt)
             .PassThrough("Slot")
-            .Substitute("id", Substitutions.BlockAndItemIds, "item ID needs target-existence check (§6.3, §4a)")
+            // Real §4a substitute-or-defer for every other id, plus the one confirmed id+quantity
+            // conversion (hyper_experience_bottle -> super_experience_nugget/block) -- see
+            // DispatchItemIdSubstitution's own doc comment.
+            .Transform("id", ItemComponentization.DispatchItemIdSubstitution)
             // Unlike ItemSchemas.ItemStack (which leaves an ordinary item's "tag" to DFU except for the
             // confirmed Inmis/Scout/etc. special cases), entity-embedded items always get fully
             // componentized here -- confirmed real DFU gap specifically for this context: a boat's

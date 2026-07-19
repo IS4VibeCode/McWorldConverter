@@ -100,7 +100,10 @@ public static class ItemSchemas
             // ItemComponentization.RenameCountToLowercaseInt's doc comment for the full history.
             .Transform("Count", ItemComponentization.RenameCountToLowercaseInt)
             .PassThrough("Slot")
-            .Substitute("id", Substitutions.BlockAndItemIds, "item ID needs target-existence check (§6.3, §4a)")
+            // Real §4a substitute-or-defer for every other id, plus the one confirmed id+quantity
+            // conversion (hyper_experience_bottle -> super_experience_nugget/block) -- see
+            // DispatchItemIdSubstitution's own doc comment.
+            .Transform("id", ItemComponentization.DispatchItemIdSubstitution)
             // Most items just recurse into the generic ItemTag walk, but a real modded container
             // (Inmis backpacks, Scout satchels) needs its "tag" actually componentized into a real
             // "components" compound, or its contents are silently dropped on target -- see

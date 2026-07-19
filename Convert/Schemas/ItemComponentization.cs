@@ -38,21 +38,143 @@ public static class ItemComponentization
     /// </summary>
     public static void RenameCountToLowercaseInt(CompoundTag parent, string key, string path, ConversionContext ctx)
     {
+        // A sibling "id" handler that needs to rewrite BOTH id and count together (e.g. a quantity-
+        // scaling substitution like hyper_experience_bottle -> nuggets/blocks) may have already removed
+        // this key and written the final "count" itself, taking over full responsibility for it --
+        // CompoundSchema.Apply still invokes this handler regardless (it snapshots keys before any
+        // mutator runs), so this must tolerate the key already being gone rather than crash on the
+        // bare indexer. Nothing left to do in that case.
+        if (parent.Get<NbtTag>(key) is not { } countTag) { ctx.MarkHandled(); return; }
+
         // A single real occurrence in the full ~10GB world had "Count" already stored as an Int rather
         // than the expected Byte -- root cause not chased down (one instance out of tens of millions),
         // but the safe, defensible handling either way is the same: the key still needs renaming to
         // lowercase "count", and whatever the real numeric value is should be preserved exactly, not
         // discarded just because the value's own tag type was already modern-shaped.
-        int value = parent[key] switch
+        int value = countTag switch
         {
             ByteTag b => b.Value,
             IntTag i => i.Value,
             _ => -1,
         };
-        if (value < 0) { ctx.ReportUnknown(path, parent[key]); return; }
+        if (value < 0) { ctx.ReportUnknown(path, countTag); return; }
         parent.Remove(key);
         parent["count"] = new IntTag(null, value);
         ctx.ReportSubstituted(path, "Count (Byte or already-Int, 1.20.1-ish shape)", "count (Int, 1.21.1 shape)");
+    }
+
+    /// <summary>
+    /// Registered in place of the plain <c>Substitute("id", Substitutions.BlockAndItemIds, ...)</c> on
+    /// every item-stack "id" key (ItemSchemas.ItemStack, EntitySchema.EntityItemStack): intercepts the
+    /// one confirmed case needing a QUANTITY conversion alongside the id rewrite
+    /// (<see cref="TryConvertHyperExperienceBottle"/>), falling back to the exact same dictionary
+    /// substitute-or-defer behavior as <see cref="CompoundSchema.Substitute"/> for everything else.
+    /// </summary>
+    public static void DispatchItemIdSubstitution(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (TryConvertHyperExperienceBottle(parent, path, ctx)) return;
+
+        NbtTag value = parent[key];
+        if (value is StringTag st && Substitutions.BlockAndItemIds.TryGetValue(st.Value, out string? replacement))
+        {
+            parent[key] = new StringTag(key, replacement);
+            ctx.ReportSubstituted(path, st.Value, replacement);
+        }
+        else
+        {
+            ctx.Defer(path, value, "item ID needs target-existence check (§6.3, §4a)");
+        }
+    }
+
+    /// <summary>
+    /// create_enchantment_industry:hyper_experience_bottle -- confirmed via jar lang-key diff that the
+    /// mod's own 2.4.2 target port dropped the whole "throwable hyper XP bottle" mechanic entirely
+    /// (neither the item nor its thrown-entity form survive), replacing it with a bucket/cake/nugget/
+    /// block-based liquid-XP system. User-confirmed real conversion math (their own domain knowledge of
+    /// the mod, cross-checked against the target jar's own real crafting recipes before implementing):
+    /// 1 bottle held 10 mB of Liquid Hyper Experience; 1 super_experience_nugget represents 3 mB of
+    /// Liquid Experience, and super experience is produced from liquid experience (via a lightning-struck
+    /// Block of Experience) at the same 1:1 rate the old hyper-bottle mechanic used -- so nugget count is
+    /// a reasonable best-effort approximation, not an exact value (fundamentally lossy: no fractional
+    /// nugget can represent leftover mB, and this is an approximation of a game mechanic's own output
+    /// rate, not a unit-exact conversion).
+    /// <para/>
+    /// A 1-bottle-to-many-nuggets conversion can overflow a normal 64-max stack (a full 64-bottle stack
+    /// would naively need ~213 nuggets). Per the user's own design: consolidate first into
+    /// super_experience_block (confirmed via the target jar's own real crafting recipes,
+    /// data/create_enchantment_industry/recipe/crafting/{super_experience_block,super_experience_nugget}.json
+    /// -- exactly 9 nuggets &lt;-&gt; 1 block, both directions), which caps the ORIGINAL slot at a worst
+    /// case of 23 blocks (well under any stack limit) for a full 64-bottle stack. Only the LEFTOVER
+    /// nuggets (always &lt; 9, so at most 8) go to the salvage vault, and only when at least one block
+    /// was actually produced -- the common real case (a handful of bottles) never needs the vault at all,
+    /// the original slot just becomes that many nuggets directly.
+    /// </summary>
+    private static bool TryConvertHyperExperienceBottle(CompoundTag parent, string idPath, ConversionContext ctx)
+    {
+        const string BottleId = "create_enchantment_industry:hyper_experience_bottle";
+        const string NuggetId = "create_enchantment_industry:super_experience_nugget";
+        const string BlockId = "create_enchantment_industry:super_experience_block";
+        const int BottleMilliBucketsHyperExperience = 10;
+        const int NuggetMilliBucketsExperience = 3;
+        const int NuggetsPerBlock = 9;
+
+        if (parent.Get<StringTag>("id") is not { } idTag || idTag.Value != BottleId) return false;
+
+        int bottleCount = parent.Get<NbtTag>("Count") switch
+        {
+            ByteTag b => b.Value,
+            IntTag i => i.Value,
+            _ => parent.Get<IntTag>("count")?.Value ?? -1,
+        };
+        if (bottleCount <= 0)
+        {
+            ctx.ReportUnknown(idPath, idTag);
+            return true;
+        }
+
+        int totalNuggets = bottleCount * BottleMilliBucketsHyperExperience / NuggetMilliBucketsExperience;
+        int blocks = totalNuggets / NuggetsPerBlock;
+        int remainingNuggets = totalNuggets - blocks * NuggetsPerBlock;
+
+        // Take over full responsibility for both "id" and count -- remove whichever count key shape is
+        // present so the sibling Count/count handler (already made tolerant of this, see
+        // RenameCountToLowercaseInt's own doc comment) becomes a no-op instead of clobbering this result.
+        parent.Remove("Count");
+        parent.Remove("count");
+
+        // Generic, count-independent descriptions -- ReportSubstituted groups by the exact (path, from,
+        // to) tuple, so embedding the actual bottleCount/blocks/nuggets numbers here would give every
+        // distinct stack size its own report entry instead of aggregating cleanly, same convention
+        // FluidTankSchemas' own ReshapeTankContent already follows for its own Amount conversion.
+        const string FromDescription = $"{BottleId} (10 mB Liquid Hyper Experience each, approximated conversion)";
+        if (blocks > 0)
+        {
+            parent["id"] = new StringTag(null, BlockId);
+            parent["count"] = new IntTag(null, blocks);
+            if (remainingNuggets > 0)
+            {
+                var overflowNugget = new CompoundTag(null)
+                {
+                    ["id"] = new StringTag(null, NuggetId),
+                    ["count"] = new IntTag(null, remainingNuggets),
+                };
+                ctx.Relocate($"{idPath}/overflow", overflowNugget,
+                    $"hyper_experience_bottle -> super_experience_block conversion leftover ({remainingNuggets} nugget(s) too few to consolidate into another whole block)");
+                ctx.ReportSubstituted(idPath, FromDescription,
+                    $"{BlockId} (+ {NuggetId} leftover relocated to salvage vault; 3 mB Liquid Experience each)");
+            }
+            else
+            {
+                ctx.ReportSubstituted(idPath, FromDescription, $"{BlockId} (3 mB Liquid Experience each)");
+            }
+        }
+        else
+        {
+            parent["id"] = new StringTag(null, NuggetId);
+            parent["count"] = new IntTag(null, remainingNuggets);
+            ctx.ReportSubstituted(idPath, FromDescription, $"{NuggetId} (3 mB Liquid Experience each)");
+        }
+        return true;
     }
 
     /// <summary>Inmis (draylar/inmis) container items, all sharing draylar.inmis.item.BackpackItem's

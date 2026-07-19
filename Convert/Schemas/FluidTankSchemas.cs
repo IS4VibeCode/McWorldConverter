@@ -54,6 +54,14 @@ public static class FluidTankSchemas
         }
 
         int newAmount = checked((int)(amount.Value / OldFluidUnitsPerMillibucket));
+        // Fluid ids are never given a target-existence check anywhere else in this project (no
+        // inventory bucket, no live registry dump covers Registries.FLUID) -- apply the same
+        // §4a substitute-or-defer discipline used for blocks/items here too, via Substitutions.FluidIds.
+        if (Substitutions.FluidIds.TryGetValue(fluidId, out string? replacementFluidId))
+        {
+            ctx.ReportSubstituted($"{path}/Variant/fluid", fluidId, replacementFluidId);
+            fluidId = replacementFluidId;
+        }
         var newFluid = new CompoundTag(null)
         {
             ["id"] = new StringTag(null, fluidId),

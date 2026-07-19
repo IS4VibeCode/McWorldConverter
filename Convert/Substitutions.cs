@@ -211,4 +211,27 @@ public static class Substitutions
         ["niftycarts:animal_cart"] = "astikorcartsredux:animal_cart",
         // niftycarts:postilion intentionally omitted -- no target counterpart, see doc comment above.
     };
+
+    /// <summary>
+    /// Fluid ids stored in Create-style tank content (see <see cref="Schemas.FluidTankSchemas"/>) --
+    /// a registry this project had never validated or substituted at all until now (no fluid bucket
+    /// exists in the world inventory scanner, and no live registry dump for it either -- Registries.FLUID
+    /// was never added to the registry-dumper mods). Confirmed real via direct jar comparison, not
+    /// guessed: the target create-enchantment-industry-2.4.2.jar has real fluid textures for
+    /// "experience_still"/"experience_flow" (the regular Liquid Experience fluid survives) but NONE at
+    /// all for "hyper_experience_still"/"hyper_experience_flow" -- confirmed via the source jar's own
+    /// lang file ("fluid.create_enchantment_industry.hyper_experience": "Liquid Hyper Experience") that
+    /// this fluid genuinely existed on the source side. The mod's own redesign replaced "Liquid Hyper
+    /// Experience" as a fluid concept entirely with "Block of Super Experience" (a solid, lightning-struck
+    /// block/item -- see BlockAndItemIds' own hyper_experience_bottle entry), leaving no fluid equivalent
+    /// on target at all. User's own domain knowledge: since hyper experience has no liquid form anymore,
+    /// converting any stored Liquid Hyper Experience into plain Liquid Experience (which does survive,
+    /// same id both sides) is the correct, lossless-in-spirit choice -- the amount itself needs no
+    /// rescaling, since both fluids used the identical Create 0.5.1-era internal unit convention already
+    /// handled uniformly by FluidTankSchemas' own ÷81 conversion.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> FluidIds = new Dictionary<string, string>
+    {
+        ["create_enchantment_industry:hyper_experience"] = "create_enchantment_industry:experience",
+    };
 }
