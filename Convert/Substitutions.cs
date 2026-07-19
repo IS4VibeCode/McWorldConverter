@@ -157,6 +157,26 @@ public static class Substitutions
         // with the identical BlockRenameFix at the same schema -- applies to both the item and the block
         // palette/block-entity-reference id, both of which this same table is used for.
         ["minecraft:grass"] = "minecraft:short_grass",
+
+        // createdeco (2.0.2 source -> 2.1.3 target) dropped its own copper_door/copper_trapdoor blocks
+        // outright -- confirmed via blockstate listing diff: target keeps every other copper_* block
+        // (including its own locked_copper_door mechanic) but has no copper_door.json/copper_trapdoor.json
+        // at all. Confirmed real reason, not just a silent drop: 1.21.1 vanilla itself added real
+        // minecraft:copper_door/minecraft:copper_trapdoor (confirmed via the real mojmap Blocks.java --
+        // createdeco's own custom blocks became redundant once vanilla shipped the same feature natively).
+        // Both use the identical standard DoorBlock/TrapDoorBlock property set (facing/half/hinge/open/
+        // powered), confirmed via createdeco's own blockstate JSON, so this is a pure id substitution --
+        // no property reshaping needed. Found via a real live-registry diff (/dumpregistries), 23 + 5
+        // real occurrences (placed blocks + held BlockItems) in the world.
+        ["createdeco:copper_door"] = "minecraft:copper_door",
+        ["createdeco:copper_trapdoor"] = "minecraft:copper_trapdoor",
+
+        // niftycarts:wheel (a crafting-ingredient item, not a cart entity -- see EntityIds' own niftycarts
+        // mapping below) was missed by the original cart-entity substitution pass. Confirmed via the
+        // target astikorcartsredux jar's own lang file: a direct-named counterpart exists
+        // ("item.astikorcartsredux.wheel"). Found via a real live-registry diff (/dumpregistries), 2 real
+        // occurrences in the world.
+        ["niftycarts:wheel"] = "astikorcartsredux:wheel",
     };
 
     /// <summary>
