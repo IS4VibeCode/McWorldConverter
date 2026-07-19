@@ -187,6 +187,32 @@ public static class Substitutions
         // vanilla ContainerHelper on both sides, same convention already confirmed for
         // brewinandchewin's coaster) needs no reshaping.
         ["farmersdelight:basket"] = "farmersdelight:bamboo_basket",
+
+        // copper_golem:copper_pressure_plate (and its 7 oxidation-stage/waxed siblings) has no
+        // NeoForge port of copper_golem itself, but the user found and added a different mod,
+        // "Copper Pressure Plates" (copper-pressure-plates-1.0.1+1.21.1.jar, a Fabric jar loaded via
+        // Connector -- own namespace "great_big_world", confirmed via the jar's own blockstates/lang),
+        // that registers the identical set of 8 oxidation-stage variants under its own namespace.
+        // Confirmed 1:1 by id, not guessed: the user placed all 8 real target items in
+        // world_neoforge_sample's own player inventory specifically to verify this, and every one of
+        // copper_golem's 8 ids has a matching great_big_world id with the exact same suffix.
+        //
+        // Real property-shape difference, NOT reshaped here: source uses a boolean "powered"
+        // variant property (vanilla pressure-plate convention); target's own blockstate JSON uses a
+        // 3-value "state" enum (up/powered/down) instead. Left as-is per the same reasoning already
+        // established for Create's fluid_tank "light_level" property drop (§6.3.2): blockstate
+        // deserialization looks up properties by the BLOCK's own registered property list, not by
+        // iterating the NBT's Properties compound, so a stray "powered" key the target block doesn't
+        // declare is simply never consulted -- cosmetic (the plate may render/default to "up" until
+        // next toggled), not a §4a data-loss concern.
+        ["copper_golem:copper_pressure_plate"] = "great_big_world:copper_pressure_plate",
+        ["copper_golem:exposed_copper_pressure_plate"] = "great_big_world:exposed_copper_pressure_plate",
+        ["copper_golem:weathered_copper_pressure_plate"] = "great_big_world:weathered_copper_pressure_plate",
+        ["copper_golem:oxidized_copper_pressure_plate"] = "great_big_world:oxidized_copper_pressure_plate",
+        ["copper_golem:waxed_copper_pressure_plate"] = "great_big_world:waxed_copper_pressure_plate",
+        ["copper_golem:waxed_exposed_copper_pressure_plate"] = "great_big_world:waxed_exposed_copper_pressure_plate",
+        ["copper_golem:waxed_weathered_copper_pressure_plate"] = "great_big_world:waxed_weathered_copper_pressure_plate",
+        ["copper_golem:waxed_oxidized_copper_pressure_plate"] = "great_big_world:waxed_oxidized_copper_pressure_plate",
     };
 
     /// <summary>
