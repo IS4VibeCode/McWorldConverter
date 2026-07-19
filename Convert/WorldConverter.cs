@@ -89,6 +89,7 @@ public static class WorldConverter
         // mutated trees. Simpler than excluding those files from the copy, and correctness matters
         // far more than the extra I/O for the world sizes this pass targets.
         CopyDirectory(sourcePath, outputPath);
+        TimelessGrottoDatapack.WriteTo(outputPath);
 
         // A fresh context for the write pass: re-walking the source a second time re-applies the
         // same (already-validated) schema logic, so reusing `validation`'s accumulator here would
@@ -148,6 +149,13 @@ public static class WorldConverter
 
         var brands = new ListTag(null, NbtTagType.String) { new StringTag(null, "neoforge") };
         data["ServerBrands"] = brands;
+
+        // TimelessGrottoDatapack (CLAUDE.md §93): a narrow, targeted mutation alongside the existing
+        // blanket Defer on "DataPacks" -- appends our generated datapack the same way this world's own
+        // pre-existing folder-based packs are listed ("file/<name>"), not a dependency on the separate
+        // (still not built) pack_format-48 repack task.
+        if (data.Get<CompoundTag>("DataPacks") is { } dataPacks && dataPacks.Get<ListTag>("Enabled") is { } enabled)
+            enabled.Add(new StringTag(null, TimelessGrottoDatapack.EnabledEntry));
 
         NbtIo.SaveFile(Path.Combine(outputPath, "level.dat"), root);
     }
