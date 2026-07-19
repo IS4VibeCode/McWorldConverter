@@ -49,9 +49,25 @@ public static class Substitutions
 
         // brewinandchewin's own 4.5.0 NeoForge port renamed this block+item (confirmed via lang-key
         // diff: source 3.0.6 jar has "block.brewinandchewin.item_coaster", target 4.5.0 jar only has
-        // "block.brewinandchewin.coaster" -- brewinandchewin:tankard itself is unchanged). Applies to
-        // both the block palette entry and the item id (§6.5.28).
+        // "block.brewinandchewin.coaster"). Applies to both the block palette entry and the item id
+        // (§6.5.28).
         ["brewinandchewin:item_coaster"] = "brewinandchewin:coaster",
+
+        // CORRECTION to the comment above: "brewinandchewin:tankard itself is unchanged" was WRONG --
+        // that was based on a lang-key check alone, which only proves a translation string still exists,
+        // not that the block is still registered (the exact same stale-lang-key mistake already caught
+        // elsewhere in this project). A real live registry dump (/dumpregistries against both a real
+        // 1.20.1 and 1.21.1 server, see java/registry-dumper-*) confirms the target's own BnCBlocks.java
+        // has no separate tankard block class at all anymore -- only the generic "coaster" display stand
+        // (umpaz's own CoasterBlock, ContainerHelper-backed bare "Items" list, confirmed via source in
+        // java/BrewinAndChewin) survives; "tankard" is now purely a drinkable Item. A real placed source
+        // tankard block entity's own shape ({id, x, y, z, keepPacked, Items: [{Slot, id, Count}]}) already
+        // matches CoasterBlockEntity's real save shape field-for-field (both use vanilla's plain
+        // ContainerHelper bare-Items convention, no wrapper) -- so this is a pure id substitution, no
+        // reshaping needed, applied uniformly to both the block palette entry and the block entity's own
+        // "id" field by the existing generic dispatch. Confirmed real content: multiple real placed
+        // tankards found holding a real filled-tankard item (e.g. brewinandchewin:beer).
+        ["brewinandchewin:tankard"] = "brewinandchewin:coaster",
 
         // villager-hats' NeoForge port (1.7.2+1.21) renamed the mod's own namespace from "villager-hats"
         // (with a hyphen) to "villagerhats" (no hyphen) -- confirmed via each jar's own asset path
