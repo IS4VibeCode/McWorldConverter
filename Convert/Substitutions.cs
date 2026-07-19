@@ -177,6 +177,16 @@ public static class Substitutions
         // ("item.astikorcartsredux.wheel"). Found via a real live-registry diff (/dumpregistries), 2 real
         // occurrences in the world.
         ["niftycarts:wheel"] = "astikorcartsredux:wheel",
+
+        // farmersdelight:basket (2.1.6 source -> 1.3.2 target) was split into two variants,
+        // "wooden_basket" and "bamboo_basket" (confirmed via the target jar's own lang file: both
+        // "block.farmersdelight.wooden_basket"/"block.farmersdelight.bamboo_basket" exist, source has
+        // only the single unqualified "basket"). No source-side data distinguishes which variant a
+        // given placement should become -- user's explicit decision: substitute to bamboo_basket
+        // uniformly. Plain 1:1 id rewrite; the container's own storage shape (a bare "Items" list via
+        // vanilla ContainerHelper on both sides, same convention already confirmed for
+        // brewinandchewin's coaster) needs no reshaping.
+        ["farmersdelight:basket"] = "farmersdelight:bamboo_basket",
     };
 
     /// <summary>

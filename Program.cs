@@ -90,6 +90,13 @@ switch (mode)
             return 1;
         }
         return RunCompareTracks(args[1], args[2]);
+    case "find-block":
+        if (args.Length < 3)
+        {
+            Console.Error.WriteLine("Usage: McWorldConverter find-block <path-to-world> <id-substring> [max]");
+            return 1;
+        }
+        return RunFindBlock(args[1], args[2], args.Length > 3 ? int.Parse(args[3]) : 50);
     default:
         Console.Error.WriteLine($"Unknown mode '{mode}'. Expected 'scan', 'convert', 'run', 'find-entity', or 'find-item'.");
         return 1;
@@ -489,6 +496,113 @@ int RunDumpBlocks(string world, int x1, int y1, int z1, int x2, int y2, int z2, 
         }
     }
 
+    return 0;
+}
+
+/// <summary>
+/// The "where is this block" counterpart to <see cref="RunDumpBlocks"/>: instead of decoding a known
+/// bounding box, scans every section of every chunk in every dimension and reports the world position
+/// of every placed block whose palette name contains the given substring. Neither the world inventory
+/// scanner (histogram counts only, no positions) nor <c>find-blockentity</c> (block ENTITIES only --
+/// a plain block with no persisted data, like a chair or pressure plate, has no block entity at all)
+/// can answer "where is this specific block" -- this fills that gap. Reuses the identical packed
+/// block_states.data decode as RunDumpBlocks.
+/// </summary>
+int RunFindBlock(string world, string idSubstring, int max)
+{
+    int found = 0;
+    string worldFull = Path.GetFullPath(world.TrimEnd('/', '\\'));
+
+    foreach (string dimensionRoot in ConversionRunner.DiscoverDimensionRoots(world))
+    {
+        if (found >= max) break;
+        string dimLabel = Path.GetFullPath(dimensionRoot.TrimEnd('/', '\\')) == worldFull
+            ? "overworld" : Path.GetFileName(dimensionRoot.TrimEnd('/', '\\'));
+
+        string regionDir = Path.Combine(dimensionRoot, "region");
+        if (!Directory.Exists(regionDir)) continue;
+
+        foreach (string regionFile in Directory.GetFiles(regionDir, "r.*.*.mca"))
+        {
+            if (found >= max) break;
+            using var region = new RegionFile(regionFile);
+            foreach ((int localX, int localZ) in region.EnumeratePresentChunks())
+            {
+                if (found >= max) break;
+                int chunkX = region.RegionX * 32 + localX;
+                int chunkZ = region.RegionZ * 32 + localZ;
+
+                CompoundTag chunk = region.ReadChunk(localX, localZ);
+                if (chunk.Get<ListTag>("sections") is not { } sections) continue;
+
+                foreach (CompoundTag section in sections.OfType<CompoundTag>())
+                {
+                    if (found >= max) break;
+                    if (section.Get<ByteTag>("Y") is not { } yTag) continue;
+                    int sectionBaseY = unchecked((sbyte)yTag.Value) * 16;
+
+                    if (section.Get<CompoundTag>("block_states") is not { } blockStates) continue;
+                    if (blockStates.Get<ListTag>("palette") is not { } palette) continue;
+
+                    var names = new (string Name, string? Properties)[palette.Count];
+                    int pi = 0;
+                    bool anyMatch = false;
+                    foreach (CompoundTag entry in palette.OfType<CompoundTag>())
+                    {
+                        string name = entry.Get<StringTag>("Name")?.Value ?? "?";
+                        if (name.Contains(idSubstring, StringComparison.OrdinalIgnoreCase)) anyMatch = true;
+                        string? props = null;
+                        if (entry.Get<CompoundTag>("Properties") is { } p && p.Count > 0)
+                        {
+                            var parts = new List<string>();
+                            foreach ((string pk, NbtTag pv) in p) parts.Add($"{pk}={(pv as StringTag)?.Value}");
+                            props = string.Join(",", parts);
+                        }
+                        names[pi++] = (name, props);
+                    }
+                    if (!anyMatch) continue; // this section's palette has no matching block at all
+
+                    long[]? data = blockStates.Get<LongArrayTag>("data")?.Value;
+                    int bits = Math.Max(4, (int)Math.Ceiling(Math.Log2(Math.Max(1, palette.Count))));
+                    int blocksPerLong = 64 / bits;
+                    long mask = (1L << bits) - 1;
+
+                    for (int y = 0; y < 16 && found < max; y++)
+                    {
+                        for (int z = 0; z < 16 && found < max; z++)
+                        {
+                            for (int x = 0; x < 16 && found < max; x++)
+                            {
+                                int paletteIndex;
+                                if (data is null)
+                                {
+                                    paletteIndex = 0;
+                                }
+                                else
+                                {
+                                    int i = (y * 16 + z) * 16 + x;
+                                    int longIndex = i / blocksPerLong;
+                                    int bitOffset = (i % blocksPerLong) * bits;
+                                    if (longIndex >= data.Length) continue;
+                                    paletteIndex = (int)((data[longIndex] >> bitOffset) & mask);
+                                }
+
+                                if (paletteIndex < 0 || paletteIndex >= names.Length) continue;
+                                (string name, string? props) = names[paletteIndex];
+                                if (!name.Contains(idSubstring, StringComparison.OrdinalIgnoreCase)) continue;
+
+                                found++;
+                                int wx = chunkX * 16 + x, wy = sectionBaseY + y, wz = chunkZ * 16 + z;
+                                Console.WriteLine($"[{dimLabel,10}] ({wx,6},{wy,4},{wz,6})  {name}" + (props is null ? "" : $"  [{props}]"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Console.WriteLine($"Found {found} matching blocks (max {max}).");
     return 0;
 }
 
