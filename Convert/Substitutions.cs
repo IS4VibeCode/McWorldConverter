@@ -178,6 +178,20 @@ public static class Substitutions
         // occurrences in the world.
         ["niftycarts:wheel"] = "astikorcartsredux:wheel",
 
+        // niftycarts's 4 plain cart items (supply_cart, hand_cart, plow, animal_cart -- the ENTITY-
+        // placing items, distinct from the wheel crafting ingredient above) have no bare counterpart on
+        // target at all: astikorcartsredux's own lang file confirms every cart item is wood-species-split
+        // (item.astikorcartsredux.oak_animal_cart, spruce_animal_cart, ... 8 species x 5 cart types, no
+        // unqualified "animal_cart" item anywhere). Found live: a real niftycarts:animal_cart item was
+        // sitting as real cargo inside another cart's own inventory (server log, "Tried to load invalid
+        // item"), and confirmed via world_sample: real animal_cart/supply_cart/hand_cart items exist in
+        // player inventories (no source-side data to disambiguate wood species, same ambiguity as
+        // farmersdelight:basket above). User's explicit decision: use the oak_ variant uniformly.
+        ["niftycarts:supply_cart"] = "astikorcartsredux:oak_supply_cart",
+        ["niftycarts:hand_cart"] = "astikorcartsredux:oak_hand_cart",
+        ["niftycarts:plow"] = "astikorcartsredux:oak_plow",
+        ["niftycarts:animal_cart"] = "astikorcartsredux:oak_animal_cart",
+
         // farmersdelight:basket (2.1.6 source -> 1.3.2 target) was split into two variants,
         // "wooden_basket" and "bamboo_basket" (confirmed via the target jar's own lang file: both
         // "block.farmersdelight.wooden_basket"/"block.farmersdelight.bamboo_basket" exist, source has
