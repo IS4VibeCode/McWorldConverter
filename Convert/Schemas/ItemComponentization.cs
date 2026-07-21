@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NoNBT;
@@ -73,6 +75,7 @@ public static class ItemComponentization
     public static void DispatchItemIdSubstitution(CompoundTag parent, string key, string path, ConversionContext ctx)
     {
         if (TryConvertHyperExperienceBottle(parent, path, ctx)) return;
+        if (TryConvertVinurlRecord(parent, path, ctx)) return;
 
         NbtTag value = parent[key];
         if (value is StringTag st && Substitutions.BlockAndItemIds.TryGetValue(st.Value, out string? replacement))
@@ -177,6 +180,92 @@ public static class ItemComponentization
         return true;
     }
 
+    /// <summary>
+    /// vinurl:custom_record (a Fabric mod letting players write an arbitrary streaming URL onto a real
+    /// vanilla RecordItem subclass, so it plays in a real jukebox) has no NeoForge port; the user's
+    /// chosen replacement is Analog Audio's cassette_tape system, confirmed via decompile to be a
+    /// completely different device (a Cassette Deck, not a jukebox) with no jukebox integration at all --
+    /// per the user's own explicit instruction, convert the item regardless of which container it's in
+    /// (including a real vanilla jukebox's own RecordItem field, already routed through this exact
+    /// dispatch since ChunkSchema.BlockEntity recurses into "RecordItem" via ItemSchemas.ItemStack) and
+    /// let the user manually deal with any jukebox that can no longer play it afterward.
+    /// <para/>
+    /// Source shape confirmed via decompile of VinURLDiscItem/JukeboxMixin (vinurl-1.1.2.jar): the item
+    /// extends vanilla's own RecordItem directly (jukebox placement/removal needs no custom code at all)
+    /// and stores exactly one field, <c>tag.music_url</c> (a plain string) -- JukeboxMixin's own
+    /// startPlaying override reads this exact key off the record ItemStack. No title/name field exists
+    /// anywhere in the source mod.
+    /// <para/>
+    /// Target shape confirmed via decompile of Analog-Audio-0.1.0.jar's CassetteData/ModDataComponents:
+    /// a real component, <c>analogaudio:cassette_data</c> (registered "cassette_data" under the
+    /// "analogaudio" namespace), holding a record with 4 REQUIRED fields (uuid, url, name, color -- all
+    /// via plain <c>fieldOf</c>, no default) and 3 optional fields with confirmed real defaults (volume
+    /// -1.0f, duration 0L, authorUuid "" -- all via <c>optionalFieldOf(key, default)</c>, so they're
+    /// simply omitted here rather than guessed at). The item itself is <c>analogaudio:cassette_tape</c>
+    /// (ModItems, registered "cassette_tape"). Of the 4 required fields, only "url" has a real source
+    /// value:
+    /// - "url": the original music_url, unchanged.
+    /// - "name": no source-side title data exists at all -- reusing the URL itself (rather than
+    ///   inventing placeholder text) so nothing the user could use to identify the track is lost.
+    /// - "color": confirmed via DirectColoredCassetteRecipe's own dye-mixing bytecode that a fresh/undyed
+    ///   cassette's base color is the literal int 16777215 (0xFFFFFF, plain white) -- the value the
+    ///   recipe's own color-mixing loop starts from before any dye is applied.
+    /// - "uuid": a real required field with no source-side equivalent at all (most likely an internal
+    ///   cache/identity key for Analog Audio's own upload/streaming system, unrelated to a Minecraft
+    ///   player UUID -- vinurl never tracked "who recorded this"). Rather than a random value (which
+    ///   would make this conversion non-reproducible), derived deterministically from the URL itself via
+    ///   the same algorithm as Java's <c>UUID.nameUUIDFromBytes</c> (MD5 of the UTF-8 bytes, RFC 4122
+    ///   version 3) -- see <see cref="DeterministicUuidFromString"/>. Two source records sharing the same
+    ///   URL naturally get the same uuid, which seems like the more correct outcome for a same-track
+    ///   identity key than two arbitrary distinct ones.
+    /// </summary>
+    private static bool TryConvertVinurlRecord(CompoundTag parent, string idPath, ConversionContext ctx)
+    {
+        const string SourceId = "vinurl:custom_record";
+        const string TargetId = "analogaudio:cassette_tape";
+        const int DefaultUndyedColor = 16777215; // 0xFFFFFF -- confirmed via DirectColoredCassetteRecipe
+
+        if (parent.Get<StringTag>("id") is not { } idTag || idTag.Value != SourceId) return false;
+
+        string url = parent.Get<CompoundTag>("tag")?.Get<StringTag>("music_url")?.Value ?? "";
+
+        parent["id"] = new StringTag(null, TargetId);
+        parent.Remove("tag");
+        parent["components"] = new CompoundTag(null)
+        {
+            ["analogaudio:cassette_data"] = new CompoundTag(null)
+            {
+                ["uuid"] = new StringTag(null, DeterministicUuidFromString(url)),
+                ["url"] = new StringTag(null, url),
+                ["name"] = new StringTag(null, url),
+                ["color"] = new IntTag(null, DefaultUndyedColor),
+            },
+        };
+
+        ctx.ReportSubstituted(idPath, "vinurl:custom_record (tag.music_url, 1.20.1 shape)",
+            "analogaudio:cassette_tape (components[\"analogaudio:cassette_data\"], 1.21.1 shape -- jukebox playback not supported by target, per user's own instruction)");
+        return true;
+    }
+
+    /// <summary>
+    /// Java's <c>UUID.nameUUIDFromBytes</c> algorithm (MD5 of the input bytes, RFC 4122 version 3,
+    /// IETF variant bits) -- reimplemented here (rather than invented) so a deterministic identity key
+    /// can be derived from a URL string with no source-side uuid equivalent at all, per
+    /// <see cref="TryConvertVinurlRecord"/>'s own doc comment.
+    /// </summary>
+    private static string DeterministicUuidFromString(string input)
+    {
+        byte[] hash = MD5.HashData(Encoding.UTF8.GetBytes(input));
+        hash[6] = (byte)((hash[6] & 0x0F) | 0x30);
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+        return string.Join("-",
+            System.Convert.ToHexStringLower(hash, 0, 4),
+            System.Convert.ToHexStringLower(hash, 4, 2),
+            System.Convert.ToHexStringLower(hash, 6, 2),
+            System.Convert.ToHexStringLower(hash, 8, 2),
+            System.Convert.ToHexStringLower(hash, 10, 6));
+    }
+
     /// <summary>Inmis (draylar/inmis) container items, all sharing draylar.inmis.item.BackpackItem's
     /// "instanceof" dispatch to a single BACKPACK_COMPONENT (registry id "inmis:backpack", confirmed
     /// via bytecode: DATA_COMPONENTS.register("backpack", ...)). Full item list confirmed via
@@ -208,6 +297,13 @@ public static class ItemComponentization
     /// </summary>
     public static void DispatchItemTag(CompoundTag parent, string key, string path, ConversionContext ctx)
     {
+        // A sibling "id" handler (e.g. TryConvertVinurlRecord) may have already removed this key and
+        // written its own "components" directly, taking over full responsibility for it --
+        // CompoundSchema.Apply still invokes every snapshotted key's handler regardless of whether the
+        // key still exists (same tolerance already established for RenameCountToLowercaseInt). Nothing
+        // left to do in that case.
+        if (!parent.ContainsKey(key)) { ctx.MarkHandled(); return; }
+
         if (parent[key] is not CompoundTag tag)
         {
             ctx.ReportUnknown(path, parent[key]);
