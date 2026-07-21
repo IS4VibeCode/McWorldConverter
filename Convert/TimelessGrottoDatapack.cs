@@ -46,6 +46,22 @@ namespace McWorldConverter.Convert;
 /// (<c>ivy.json</c>'s 3 weighted_list distribution entries + its own "values" field,
 /// <c>timeless_grotto_moss_patch.json</c>'s "xz_radius", <c>placed_feature/stone_pine_tree.json</c>'s
 /// "count").
+///
+/// A second real bug, caught on the first live world-load attempt (a hard, world-load-aborting
+/// registry error, not a recoverable per-chunk warning -- <c>IllegalStateException: Unbound values in
+/// registry ... [snifferplus:timeless_grotto_vegetation]</c>, cascading from
+/// <c>configured_feature/timeless_grotto_vegetation.json</c> failing to parse at all):
+/// <c>timeless_grotto_vegetation</c>'s own <c>weighted_state_provider</c> still referenced the source
+/// mod's own 1.20.1-era <c>"minecraft:grass"</c> block id verbatim -- exactly the real vanilla block
+/// rename this project's own <see cref="Substitutions.BlockAndItemIds"/> table already knows about
+/// (<c>minecraft:grass</c> -&gt; <c>minecraft:short_grass</c>, DFU's own <c>ItemRenameFix</c>/
+/// <c>BlockRenameFix</c> at schema197/DV 3692) -- just missed here because this file's content was
+/// copied from the mod's own source JSON rather than routed through that substitution table. Fixed
+/// directly (no cross-reference to the table needed, since this is a fixed literal, not something a
+/// converted world could ever reference under the old id). Cross-checked every other block/entity id
+/// this datapack references against the real target registry dump
+/// (<c>logs/registry_dump_1211.txt</c>) before considering this done, not just the one id that
+/// happened to crash first.
 /// </summary>
 public static class TimelessGrottoDatapack
 {
@@ -219,7 +235,7 @@ public static class TimelessGrottoDatapack
             "to_place": {
               "type": "minecraft:weighted_state_provider",
               "entries": [
-                { "data": { "Name": "minecraft:grass" }, "weight": 360 },
+                { "data": { "Name": "minecraft:short_grass" }, "weight": 360 },
                 { "data": { "Name": "minecraft:tall_grass", "Properties": { "half": "lower" } }, "weight": 90 },
                 { "data": { "Name": "snifferplus:fiddlefern" }, "weight": 3 },
                 { "data": { "Name": "snifferplus:tall_fiddlefern", "Properties": { "half": "lower" } }, "weight": 2 },
