@@ -1,3 +1,5 @@
+using NoNBT.Tags;
+
 namespace McWorldConverter.Convert.Schemas;
 
 /// <summary>A region-file chunk root and everything nested in it. Field list confirmed against
@@ -96,9 +98,7 @@ public static class ChunkSchema
             .Recurse("entity", EntitySchema.Entity);
 
         BlockEntity
-            .Substitute("id", Substitutions.BlockAndItemIds,
-                        "block entity ID needs target-existence check (§6.3) -- a surviving block " +
-                        "does not imply a surviving block entity (§6.3.2, Create's encased_fluid_pipe)")
+            .Transform("id", DispatchBlockEntityIdSubstitution)
             .PassThrough("x", "y", "z", "keepPacked")
             .RecurseList("Items", ItemSchemas.ItemStack)
             .Recurse("Item", ItemSchemas.ItemStack) // singular -- e.g. Create depot/mechanical arm holding one stack
@@ -287,5 +287,34 @@ public static class ChunkSchema
             // world_sample) -- walk it with the same EntitySchema.Entity used for the real entities/
             // files rather than trusting it's always empty.
             .RecurseList("entities", EntitySchema.Entity);
+    }
+
+    /// <summary>
+    /// A block entity's own "id" almost always needs the same target-existence-check-and-substitute
+    /// treatment as any block/item id -- but not always: see
+    /// <see cref="Substitutions.BlockEntityIdUnchanged"/>'s own doc comment for the one confirmed real
+    /// exception (farmersdelight:basket, whose block-entity TYPE is shared unchanged across the block's
+    /// own wood-variant rename). Checked first; every other id falls through to the ordinary
+    /// <see cref="Substitutions.BlockAndItemIds"/> substitute-or-defer logic, unchanged from before.
+    /// </summary>
+    public static void DispatchBlockEntityIdSubstitution(CompoundTag parent, string key, string path, ConversionContext ctx)
+    {
+        if (parent[key] is StringTag st)
+        {
+            if (Substitutions.BlockEntityIdUnchanged.Contains(st.Value))
+            {
+                ctx.MarkHandled();
+                return;
+            }
+            if (Substitutions.BlockAndItemIds.TryGetValue(st.Value, out string? replacement))
+            {
+                parent[key] = new StringTag(key, replacement);
+                ctx.ReportSubstituted(path, st.Value, replacement);
+                return;
+            }
+        }
+        ctx.Defer(path, parent[key],
+            "block entity ID needs target-existence check (§6.3) -- a surviving block " +
+            "does not imply a surviving block entity (§6.3.2, Create's encased_fluid_pipe)");
     }
 }

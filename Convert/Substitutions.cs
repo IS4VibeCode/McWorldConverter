@@ -270,4 +270,26 @@ public static class Substitutions
     {
         ["create_enchantment_industry:hyper_experience"] = "create_enchantment_industry:experience",
     };
+
+    /// <summary>
+    /// A real, confirmed-live bug (logs/server/debug.log, 19čvc2026 16:13:
+    /// "Skipping BlockEntity with id farmersdelight:bamboo_basket"): <see cref="BlockAndItemIds"/>'s
+    /// <c>farmersdelight:basket</c> -&gt; <c>bamboo_basket</c> entry is correct for the BLOCK and ITEM,
+    /// but wrong for the block ENTITY's own "id" field. Confirmed via bytecode disassembly of the real
+    /// target jar's <c>ModBlockEntityTypes.class</c>: the block entity TYPE is registered exactly ONCE,
+    /// under the literal string <c>"basket"</c> (full id <c>farmersdelight:basket</c>), with
+    /// <c>.validBlocks(WOODEN_BASKET, BAMBOO_BASKET)</c> covering BOTH wood variants -- unlike the block
+    /// and item, which really do need the per-variant rename, the block entity type was never split.
+    /// Renaming the block entity's own id to "bamboo_basket" (matching the block/item) makes it
+    /// reference a block-entity type that doesn't exist on target, causing exactly the
+    /// "Skipping BlockEntity"/content-loss failure §4a exists to prevent -- ironically caused by our
+    /// OWN substitution being applied somewhere it didn't belong, not by an unmapped id. Checked before
+    /// <see cref="BlockAndItemIds"/> for the block entity's own "id" field only (see
+    /// <see cref="Schemas.ChunkSchema.DispatchBlockEntityIdSubstitution"/>); blocks/items are unaffected
+    /// and still use <see cref="BlockAndItemIds"/> unconditionally.
+    /// </summary>
+    public static readonly IReadOnlySet<string> BlockEntityIdUnchanged = new HashSet<string>
+    {
+        "farmersdelight:basket",
+    };
 }
