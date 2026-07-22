@@ -177,34 +177,45 @@ public sealed class RegionFile : IDisposable
             Span<byte> lengthAndType = stackalloc byte[5];
             foreach (var (localX, localZ, chunk, timestamp) in chunks)
             {
-                byte[] compressed;
-                using (var compMs = new MemoryStream())
+                try
                 {
-                    using (var zlib = new ZLibStream(compMs, CompressionLevel.Optimal, leaveOpen: true))
-                    using (var writer = new NbtWriter(zlib, leaveOpen: true))
-                        writer.WriteTag(chunk);
-                    compressed = compMs.ToArray();
+                    byte[] compressed;
+                    using (var compMs = new MemoryStream())
+                    {
+                        using (var zlib = new ZLibStream(compMs, CompressionLevel.Optimal, leaveOpen: true))
+                        using (var writer = new NbtWriter(zlib, leaveOpen: true))
+                            writer.WriteTag(chunk);
+                        compressed = compMs.ToArray();
+                    }
+
+                    int totalBytes = 5 + compressed.Length; // length(4) + compression type(1) + payload
+                    int sectorCount = (totalBytes + SectorSize - 1) / SectorSize;
+                    if (sectorCount > 255)
+                        throw new NotSupportedException(
+                            $"Chunk ({localX},{localZ}) destined for '{path}' compresses to {sectorCount} sectors " +
+                            "(>255), which would require external .mcc storage -- unsupported by this writer.");
+
+                    WriteUInt32BigEndian(lengthAndType, (uint)(compressed.Length + 1));
+                    lengthAndType[4] = (byte)ChunkCompression.Zlib;
+                    fs.Write(lengthAndType);
+                    fs.Write(compressed);
+
+                    int padding = sectorCount * SectorSize - totalBytes;
+                    if (padding > 0) fs.Write(new byte[padding]);
+
+                    int index = IndexOf(localX, localZ);
+                    locations[index] = ((uint)nextSector << 8) | (uint)sectorCount;
+                    timestamps[index] = timestamp;
+                    nextSector += sectorCount;
                 }
-
-                int totalBytes = 5 + compressed.Length; // length(4) + compression type(1) + payload
-                int sectorCount = (totalBytes + SectorSize - 1) / SectorSize;
-                if (sectorCount > 255)
-                    throw new NotSupportedException(
-                        $"Chunk ({localX},{localZ}) destined for '{path}' compresses to {sectorCount} sectors " +
-                        "(>255), which would require external .mcc storage -- unsupported by this writer.");
-
-                WriteUInt32BigEndian(lengthAndType, (uint)(compressed.Length + 1));
-                lengthAndType[4] = (byte)ChunkCompression.Zlib;
-                fs.Write(lengthAndType);
-                fs.Write(compressed);
-
-                int padding = sectorCount * SectorSize - totalBytes;
-                if (padding > 0) fs.Write(new byte[padding]);
-
-                int index = IndexOf(localX, localZ);
-                locations[index] = ((uint)nextSector << 8) | (uint)sectorCount;
-                timestamps[index] = timestamp;
-                nextSector += sectorCount;
+                catch (Exception ex) when (ex is not NotSupportedException)
+                {
+                    // Diagnostic context only -- re-thrown as-is otherwise (CLAUDE.md §9's own
+                    // fail-closed stance: never swallow a write-path error, just say where it happened).
+                    throw new InvalidOperationException(
+                        $"Failed writing chunk ({localX},{localZ}) to '{path}' (compressed size attempt " +
+                        $"in progress, timestamp {timestamp}): {ex.GetType().Name}: {ex.Message}", ex);
+                }
             }
 
             Span<byte> header = new byte[SectorSize * 2];
